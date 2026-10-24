@@ -13,6 +13,8 @@ from src.core.exceptions import ValidationException
 from src.core.security import redact_sensitive_text
 from src.domain.enums import JobStatus, JobType, PublishJobStatus
 from src.models.publishing import PublishingJobModel
+from src.models.task import TaskModel
+from src.models.task_detail import DramaTaskEpisodeModel
 from src.models.workflow import WorkflowJobModel
 from src.services.workflow_execution import (
     WorkflowExecutionContext,
@@ -124,7 +126,11 @@ class TaskManager:
                         WorkflowJobModel.status.in_([JobStatus.QUEUED.value, JobStatus.RETRYING.value]),
                         WorkflowJobModel.available_at <= _now(),
                     ).order_by(WorkflowJobModel.available_at, WorkflowJobModel.created_at).limit(self.num_workers * 2))
-                    models = list(result.scalars().all())
+                    models = [
+                        model
+                        for model in result.scalars().all()
+                        if await self._drama_predecessors_completed(session, model)
+                    ]
                 for model in models:
                     await self._enqueue_model(model)
             except asyncio.CancelledError:
@@ -132,6 +138,28 @@ class TaskManager:
             except Exception as exc:
                 logger.error(f"Durable queue poll failed: {redact_sensitive_text(str(exc))}")
             await asyncio.sleep(settings.job_poll_interval_seconds)
+
+    @staticmethod
+    async def _drama_predecessors_completed(session, job: WorkflowJobModel) -> bool:
+        """Only serialize tasks that belong to the same drama project.
+
+        The database is the source of truth, so this remains correct after a
+        process restart and does not rely on in-memory queue ordering.
+        """
+        detail = await session.get(DramaTaskEpisodeModel, job.task_id)
+        if detail is None:
+            return True
+        previous_task_ids = select(DramaTaskEpisodeModel.task_id).where(
+            DramaTaskEpisodeModel.project_id == detail.project_id,
+            DramaTaskEpisodeModel.episode_number < detail.episode_number,
+        )
+        incomplete = await session.scalar(
+            select(TaskModel.id).where(
+                TaskModel.id.in_(previous_task_ids),
+                TaskModel.production_status != JobStatus.COMPLETED.value,
+            ).limit(1)
+        )
+        return incomplete is None
 
     async def _requeue_stale_running_jobs(self) -> None:
         cutoff = _now() - timedelta(seconds=settings.job_stale_after_seconds)

@@ -166,12 +166,35 @@ class VolcengineVideoProvider:
         except ProviderException:
             raise
         except httpx.TimeoutException as exc:
+            exception_type = type(exc).__qualname__ or "httpx.TimeoutException"
+            detail = redact_sensitive_text(str(exc)).strip()
+            logger.warning(
+                "Volcengine video request timed out: type={}, detail={}",
+                exception_type,
+                detail or "(empty)",
+            )
             raise ProviderException(
                 self.name,
-                f"连接火山方舟视频服务超时（单次请求 {self.timeout}s）: {exc}",
+                f"火山方舟视频请求超时（单次请求 {self.timeout}s，"
+                f"异常类别：{exception_type}{f'，详情：{detail}' if detail else ''}）。",
             ) from exc
         except httpx.RequestError as exc:
-            raise ProviderException(self.name, f"连接火山方舟视频服务失败: {exc}") from exc
+            # Some httpx transport exceptions (notably a peer closing a
+            # connection before a response) have an empty string value.  Do
+            # not surface an empty provider error: the exception class is the
+            # only actionable diagnostic in that case and contains no secret.
+            exception_type = type(exc).__qualname__ or "httpx.RequestError"
+            detail = redact_sensitive_text(str(exc)).strip()
+            logger.warning(
+                "Volcengine video request failed: type={}, detail={}",
+                exception_type,
+                detail or "(empty)",
+            )
+            raise ProviderException(
+                self.name,
+                "火山方舟视频请求未收到 HTTP 响应"
+                f"（异常类别：{exception_type}{f'，详情：{detail}' if detail else ''}）。",
+            ) from exc
         except Exception as exc:
             raise ProviderException(self.name, f"火山方舟视频生成失败: {exc}") from exc
 

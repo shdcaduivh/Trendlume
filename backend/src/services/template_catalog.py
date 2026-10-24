@@ -350,12 +350,65 @@ class TemplateCatalog:
             if aspect_ratio == "1:1":
                 return "video_square_full"
             return "video_full_overlay"
+        if capability and capability.media_kind == "none":
+            if aspect_ratio == "16:9":
+                return "static_wide_bulletin"
+            if aspect_ratio == "1:1":
+                return "static_square_quote"
+            return "static_bulletin_flash"
 
         if aspect_ratio == "16:9":
             return "image_wide_minimal"
         if aspect_ratio == "1:1":
             return "image_square_matted"
         return "image_gallery_matted"
+
+    def resolve_compatible_template_id(
+        self,
+        template_id: str | None,
+        *,
+        content_mode: str | None,
+        aspect_ratio: str = "9:16",
+    ) -> str:
+        """Keep persisted legacy settings executable when mode and template disagree.
+
+        Content mode is the user's production-source choice, so it wins over
+        a stale template id.  The returned fallback always has the same canvas
+        aspect ratio and advertises support for the requested mode.
+        """
+        requested = self.get(template_id)
+        if requested and content_mode in requested.get("supported_content_modes", []):
+            return str(requested["id"])
+        target_aspect = str((requested or {}).get("aspect_ratio") or aspect_ratio or "9:16")
+        return self.get_default_for_aspect(target_aspect, content_mode)
+
+    def resolve_execution_template(
+        self,
+        template_id: str | None,
+        *,
+        content_mode: str | None,
+        aspect_ratio: str = "9:16",
+    ) -> tuple[str, str]:
+        """Return an executable template/mode pair for production.
+
+        A legacy ``static`` mode paired with a visual image/video template is
+        not a user-selected text card: it is an incomplete visual production
+        request.  Promote only that contradictory pair to generated video,
+        preserving the requested canvas ratio.  Explicit static templates stay
+        static, so text-card projects retain their intended behavior.
+        """
+        requested = self.get(template_id)
+        resolved_mode = str(content_mode or "generated_image")
+        if resolved_mode == "static" and (requested or {}).get("template_type") != "static":
+            resolved_mode = "generated_video"
+        return (
+            self.resolve_compatible_template_id(
+                template_id,
+                content_mode=resolved_mode,
+                aspect_ratio=aspect_ratio,
+            ),
+            resolved_mode,
+        )
 
     def get(
         self,

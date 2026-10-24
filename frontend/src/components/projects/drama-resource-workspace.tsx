@@ -8,6 +8,7 @@ import {
   Package,
   Pencil,
   Plus,
+  Sparkles,
   Trash2,
   Upload,
   Users,
@@ -19,6 +20,7 @@ import type {
   DramaCharacter,
   DramaLocation,
   DramaProp,
+  VoiceInfo,
 } from "@/lib/types";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -39,6 +41,7 @@ import { useToast } from "@/components/ui/toast";
 
 type ResourceKind = "character" | "location" | "prop";
 type DramaResource = DramaCharacter | DramaLocation | DramaProp;
+const CUSTOM_VOICE_VALUE = "__custom_voice_id__";
 
 const specs = {
   character: { label: "人物", plural: "人物", icon: Users },
@@ -61,6 +64,24 @@ function referenceAssetIdOf(item: DramaResource) {
   return String(item.continuity_data?.reference_asset_id || "");
 }
 
+function voiceProfileOf(item: DramaResource) {
+  if (!("appearance_rules" in item)) return { voiceId: "", speed: "1", delivery: "" };
+  const profile = item.appearance_rules?.voice_profile;
+  return {
+    voiceId: String(item.voice_id || profile?.voice_id || ""),
+    speed: String(profile?.speed ?? 1),
+    delivery: String(profile?.delivery || ""),
+  };
+}
+
+function characterContinuityOf(item: DramaResource) {
+  if (!("appearance_rules" in item)) return { identityAnchor: "", ageStage: "" };
+  return {
+    identityAnchor: String(item.appearance_rules?.identity_anchor || ""),
+    ageStage: String(item.appearance_rules?.age_stage || ""),
+  };
+}
+
 export function DramaResourceWorkspace({ projectId }: { projectId: string }) {
   const queryClient = useQueryClient();
   const { toast } = useToast();
@@ -76,6 +97,12 @@ export function DramaResourceWorkspace({ projectId }: { projectId: string }) {
   const [description, setDescription] = React.useState("");
   const [continuityNotes, setContinuityNotes] = React.useState("");
   const [wardrobeNotes, setWardrobeNotes] = React.useState("");
+  const [voiceId, setVoiceId] = React.useState("");
+  const [isCustomVoice, setIsCustomVoice] = React.useState(false);
+  const [voiceSpeed, setVoiceSpeed] = React.useState("1");
+  const [voiceDelivery, setVoiceDelivery] = React.useState("");
+  const [identityAnchor, setIdentityAnchor] = React.useState("");
+  const [ageStage, setAgeStage] = React.useState("");
   const [referenceAssetId, setReferenceAssetId] = React.useState("");
   const [uploadError, setUploadError] = React.useState("");
   const referenceFileInputRef = React.useRef<HTMLInputElement>(null);
@@ -96,6 +123,11 @@ export function DramaResourceWorkspace({ projectId }: { projectId: string }) {
   const assets = useQuery({
     queryKey: ["assets", projectId, "drama-reference"],
     queryFn: () => api.listAssets(projectId, "image"),
+  });
+  const voices = useQuery({
+    queryKey: ["voices", "active"],
+    queryFn: () => api.listVoices(true),
+    staleTime: 5 * 60 * 1000,
   });
   const assetQueryKey = ["assets", projectId, "drama-reference"] as const;
 
@@ -163,6 +195,7 @@ export function DramaResourceWorkspace({ projectId }: { projectId: string }) {
     (sum, group) => sum + group.items.filter((item) => item.approval_status === "approved").length,
     0,
   );
+  const pendingApproval = total - approved;
 
   const invalidate = (kind: ResourceKind) =>
     queryClient.invalidateQueries({ queryKey: [`drama-${kind === "character" ? "characters" : kind === "location" ? "locations" : "props"}`, projectId] });
@@ -175,8 +208,19 @@ export function DramaResourceWorkspace({ projectId }: { projectId: string }) {
         ? {
             ...common,
             description: description.trim(),
-            appearance_rules: { notes: continuityNotes.trim(), reference_asset_id: referenceAssetId || null },
+            appearance_rules: {
+              notes: continuityNotes.trim(),
+              reference_asset_id: referenceAssetId || null,
+              identity_anchor: identityAnchor.trim(),
+              age_stage: ageStage.trim(),
+              voice_profile: {
+                voice_id: voiceId.trim() || null,
+                speed: Number(voiceSpeed) || 1,
+                delivery: voiceDelivery.trim(),
+              },
+            },
             wardrobe_rules: { notes: wardrobeNotes.trim() },
+            voice_id: voiceId.trim() || null,
           }
         : editor.kind === "location"
           ? {
@@ -207,6 +251,27 @@ export function DramaResourceWorkspace({ projectId }: { projectId: string }) {
     onError: (error: Error) => toast(error.message, "error"),
   });
 
+  const draftMutation = useMutation({
+    mutationFn: () => {
+      if (!editor) throw new Error("未选择资源类型");
+      return api.generateDramaResourceDraft(projectId, {
+        kind: editor.kind,
+        name: name.trim(),
+        existing_description: description.trim(),
+      });
+    },
+    onSuccess: (draft) => {
+      setDescription(draft.description);
+      setContinuityNotes(draft.continuity_notes);
+      if (editor?.kind === "character") {
+        setWardrobeNotes(draft.wardrobe_notes);
+        setVoiceDelivery(draft.voice_delivery);
+      }
+      toast("AI 草稿已填入，可继续人工修改后保存。", "success");
+    },
+    onError: (error: Error) => toast(`生成草稿失败：${error.message}`, "error"),
+  });
+
   const approveMutation = useMutation({
     mutationFn: async ({ kind, id }: { kind: ResourceKind; id: string }) => {
       if (kind === "character") return api.approveDramaCharacter(projectId, id);
@@ -215,9 +280,46 @@ export function DramaResourceWorkspace({ projectId }: { projectId: string }) {
     },
     onSuccess: (_, variables) => {
       invalidate(variables.kind);
+      queryClient.invalidateQueries({ queryKey: ["drama-asset-candidates", projectId] });
       toast("连续性设定已审批。", "success");
     },
     onError: (error: Error) => toast(error.message, "error"),
+  });
+
+  const approveAllMutation = useMutation({
+    mutationFn: () => api.approveAllDramaResources(projectId),
+    onSuccess: (result) => {
+      for (const group of groups) invalidate(group.kind);
+      queryClient.invalidateQueries({ queryKey: ["drama-asset-candidates", projectId] });
+      toast(
+        result.approved_count > 0
+          ? `已一键审批 ${result.approved_count} 项连续性资源。`
+          : "没有待审批的连续性资源。",
+        "success",
+      );
+    },
+    onError: (error: Error) => toast(error.message, "error"),
+  });
+
+  const missingReferenceResourceIds = groups
+    .flatMap((group) => group.items)
+    .filter((item) => !referenceAssetIdOf(item))
+    .map((item) => item.id);
+  const generateReferencesMutation = useMutation({
+    mutationFn: () => api.generateDramaReferenceImages(projectId, missingReferenceResourceIds),
+    onSuccess: (results) => {
+      for (const group of groups) invalidate(group.kind);
+      queryClient.invalidateQueries({ queryKey: assetQueryKey });
+      const generated = results.filter((item) => item.status === "generated").length;
+      const failed = results.filter((item) => item.status === "failed");
+      toast(
+        failed.length
+          ? `已生成 ${generated} 张参考图；${failed.length} 项失败，请查看模型调用日志。`
+          : `已生成 ${generated} 张参考图，资源已转为待审批。`,
+        failed.length ? "error" : "success",
+      );
+    },
+    onError: (error: Error) => toast(`生成参考图失败：${error.message}`, "error"),
   });
 
   const deleteMutation = useMutation({
@@ -240,6 +342,14 @@ export function DramaResourceWorkspace({ projectId }: { projectId: string }) {
     setDescription(item ? descriptionOf(item) : "");
     setContinuityNotes(item ? notesOf(item) : "");
     setWardrobeNotes(item && "wardrobe_rules" in item ? String(item.wardrobe_rules?.notes || "") : "");
+    const voiceProfile = item ? voiceProfileOf(item) : { voiceId: "", speed: "1", delivery: "" };
+    setVoiceId(voiceProfile.voiceId);
+    setIsCustomVoice(Boolean(voiceProfile.voiceId) && !(voices.data || []).some((voice) => voice.id === voiceProfile.voiceId));
+    setVoiceSpeed(voiceProfile.speed);
+    setVoiceDelivery(voiceProfile.delivery);
+    const characterContinuity = item ? characterContinuityOf(item) : { identityAnchor: "", ageStage: "" };
+    setIdentityAnchor(characterContinuity.identityAnchor);
+    setAgeStage(characterContinuity.ageStage);
     setReferenceAssetId(item ? referenceAssetIdOf(item) : "");
     setEditor({ kind, item });
   };
@@ -253,6 +363,10 @@ export function DramaResourceWorkspace({ projectId }: { projectId: string }) {
   const selectedReferenceAsset = (assets.data || []).find(
     (asset) => asset.id === referenceAssetId,
   );
+  React.useEffect(() => {
+    if (!editor?.item || !voiceId || !voices.data) return;
+    setIsCustomVoice(!voices.data.some((voice) => voice.id === voiceId));
+  }, [editor?.item, voiceId, voices.data]);
   const referenceDescriptionIds = `${uploadError ? "reference-upload-error " : ""}reference-image-help`;
 
   return (
@@ -266,9 +380,34 @@ export function DramaResourceWorkspace({ projectId }: { projectId: string }) {
               先锁定角色外观、常驻场景和关键道具，再创建剧集。已审批设定会随任务写入配置快照，避免跨镜头漂移。
             </p>
           </div>
-          <div className="grid grid-cols-2 gap-2 rounded-xl border border-border bg-muted/35 p-3 text-center">
-            <div className="min-w-24"><div className="text-xl font-semibold tabular-nums">{total}</div><div className="text-xs text-muted-foreground">资源总数</div></div>
-            <div className="min-w-24 border-l border-border"><div className="text-xl font-semibold tabular-nums">{approved}/{total}</div><div className="text-xs text-muted-foreground">已审批</div></div>
+          <div className="flex flex-wrap items-center justify-end gap-3">
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="min-h-9 gap-1.5"
+              disabled={missingReferenceResourceIds.length === 0 || generateReferencesMutation.isPending}
+              onClick={() => generateReferencesMutation.mutate()}
+            >
+              <Sparkles aria-hidden="true" className="h-4 w-4" />
+              {generateReferencesMutation.isPending
+                ? "正在生成参考图…"
+                : `AI 生成参考图（${missingReferenceResourceIds.length}）`}
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              className="min-h-9 gap-1.5"
+              disabled={pendingApproval === 0 || approveAllMutation.isPending}
+              onClick={() => approveAllMutation.mutate()}
+            >
+              <Check aria-hidden="true" className="h-4 w-4" />
+              {approveAllMutation.isPending ? "正在审批…" : `一键审批待审批资源（${pendingApproval}）`}
+            </Button>
+            <div className="grid grid-cols-2 gap-2 rounded-xl border border-border bg-muted/35 p-3 text-center">
+              <div className="min-w-24"><div className="text-xl font-semibold tabular-nums">{total}</div><div className="text-xs text-muted-foreground">资源总数</div></div>
+              <div className="min-w-24 border-l border-border"><div className="text-xl font-semibold tabular-nums">{approved}/{total}</div><div className="text-xs text-muted-foreground">已审批</div></div>
+            </div>
           </div>
         </div>
       </div>
@@ -304,6 +443,7 @@ export function DramaResourceWorkspace({ projectId }: { projectId: string }) {
                       <CardContent className="space-y-3 p-4 pt-2">
                         <p className="line-clamp-3 text-sm leading-6 text-muted-foreground">{descriptionOf(item) || "暂无描述"}</p>
                         <p className="text-xs text-muted-foreground">{referenceAssetIdOf(item) ? "已绑定参考图" : "未绑定参考图"}</p>
+                        {kind === "character" && <p className="text-xs text-muted-foreground">{(item as DramaCharacter).voice_id ? `音色：${(item as DramaCharacter).voice_id}` : "未配置角色音色"}</p>}
                         {item.approval_status !== "approved" && <Button type="button" size="sm" className="w-full min-h-9 gap-1.5" disabled={approveMutation.isPending} onClick={() => approveMutation.mutate({ kind, id: item.id })}><Check aria-hidden="true" className="h-4 w-4" />确认并审批</Button>}
                       </CardContent>
                     </Card>
@@ -327,6 +467,10 @@ export function DramaResourceWorkspace({ projectId }: { projectId: string }) {
         </DialogHeader>
         <div className="space-y-4">
           <label className="block space-y-1.5 text-sm font-medium"><span>名称</span><Input value={name} onChange={(event) => setName(event.target.value)} placeholder={editor?.kind === "character" ? "例如：林夏" : editor?.kind === "location" ? "例如：旧城区咖啡馆" : "例如：银色怀表"} autoFocus /></label>
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-primary/35 bg-primary/5 p-3">
+            <p className="text-sm leading-5 text-muted-foreground">AI 会基于名称与当前描述补齐可编辑的连续性草稿，不会自动保存或覆盖已审批版本。</p>
+            <Button type="button" variant="outline" size="sm" className="min-h-9 gap-1.5" disabled={!name.trim() || draftMutation.isPending} onClick={() => draftMutation.mutate()}><Sparkles aria-hidden="true" className="h-4 w-4" />{draftMutation.isPending ? "正在生成…" : "AI 生成草稿"}</Button>
+          </div>
           <label className="block space-y-1.5 text-sm font-medium"><span>{editor?.kind === "location" ? "视觉描述" : "设定描述"}</span><Textarea value={description} onChange={(event) => setDescription(event.target.value)} rows={4} placeholder="写清不可漂移的识别特征、质感与叙事用途。" /></label>
           <label className="block space-y-1.5 text-sm font-medium"><span>连续性备注</span><Textarea value={continuityNotes} onChange={(event) => setContinuityNotes(event.target.value)} rows={3} placeholder="例如：左右位置、损耗状态、昼夜变化等。" /></label>
           <div className="space-y-2">
@@ -397,6 +541,32 @@ export function DramaResourceWorkspace({ projectId }: { projectId: string }) {
             </p>
           </div>
           {editor?.kind === "character" && <label className="block space-y-1.5 text-sm font-medium"><span>服装规则</span><Textarea value={wardrobeNotes} onChange={(event) => setWardrobeNotes(event.target.value)} rows={3} placeholder="常服、场景换装和不可变化的配饰。" /></label>}
+          {editor?.kind === "character" && <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block space-y-1.5 text-sm font-medium"><span>人物身份锚点</span><Input value={identityAnchor} onChange={(event) => setIdentityAnchor(event.target.value)} placeholder="例如：林夏，独立记者" /></label>
+            <label className="block space-y-1.5 text-sm font-medium"><span>年龄阶段</span><Input value={ageStage} onChange={(event) => setAgeStage(event.target.value)} placeholder="例如：24 岁、大学毕业初期" /></label>
+          </div>}
+          {editor?.kind === "character" && <div className="space-y-3 rounded-xl border border-border bg-muted/30 p-3">
+            <div><p className="text-sm font-medium">角色配音</p><p className="text-xs leading-5 text-muted-foreground">每位人物必须配置独立音色；生产时会按对白逐句生成独立声轨。</p></div>
+            <label className="block space-y-1.5 text-sm font-medium"><span>选择音色</span><Select value={isCustomVoice ? CUSTOM_VOICE_VALUE : voiceId} onChange={(event) => {
+              const next = event.target.value;
+              if (next === CUSTOM_VOICE_VALUE) {
+                setIsCustomVoice(true);
+                return;
+              }
+              setIsCustomVoice(false);
+              setVoiceId(next);
+            }} disabled={voices.isLoading}>
+              <option value="">{voices.isLoading ? "正在加载音色…" : "请选择角色音色"}</option>
+              {(voices.data || []).map((voice: VoiceInfo) => <option key={voice.id} value={voice.id}>{voice.name} · {voice.gender} · {voice.locale}</option>)}
+              {isCustomVoice && voiceId && <option value={CUSTOM_VOICE_VALUE}>当前自定义：{voiceId}</option>}
+              <option value={CUSTOM_VOICE_VALUE}>输入自定义音色 ID…</option>
+            </Select></label>
+            {isCustomVoice && <label className="block space-y-1.5 text-sm font-medium"><span>自定义音色 ID</span><Input value={voiceId} onChange={(event) => setVoiceId(event.target.value)} placeholder="例如 zh-CN-YunxiNeural" /></label>}
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block space-y-1.5 text-sm font-medium"><span>语速</span><Input type="number" min="0.5" max="2" step="0.05" value={voiceSpeed} onChange={(event) => setVoiceSpeed(event.target.value)} /></label>
+              <label className="block space-y-1.5 text-sm font-medium"><span>角色声线说明</span><Input value={voiceDelivery} onChange={(event) => setVoiceDelivery(event.target.value)} placeholder="例如：沉稳、低声、克制" /></label>
+            </div>
+          </div>}
         </div>
         <DialogFooter>
           <Button type="button" variant="outline" onClick={closeEditor}>

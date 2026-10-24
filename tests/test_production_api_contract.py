@@ -8,9 +8,15 @@ import pytest
 from src.api.app import create_app
 from src.models.asset import AssetModel
 from src.models.drama import DramaCharacterModel, DramaLocationModel, DramaPropModel
-from src.models.project import ProjectAssetBindingModel
+from src.models.task_detail import DramaTaskDialogueLineModel
+from src.models.production_context import ProductionContextSnapshotModel
+from src.models.project import ProjectAssetBindingModel, ProjectModel
 from src.models.publishing import SocialAccountModel
+from src.models.task import TaskModel
+from src.models.template import ProjectTemplateModel
 from src.models.workflow import WorkflowArtifactModel, WorkflowJobModel, WorkflowStepRunModel
+from src.services.production_context import ProductionContextCompiler
+from src.services.production_job_service import ProductionJobService
 from src.services.workflow_runtime import ArtifactSpec, WorkflowRuntime
 
 
@@ -55,6 +61,84 @@ def test_frontend_core_paths_are_registered_and_legacy_paths_are_absent():
         ("PATCH", "/api/v1/projects/{project_id}/props/{resource_id}"),
         ("POST", "/api/v1/projects/{project_id}/props/{resource_id}/approve"),
         ("DELETE", "/api/v1/projects/{project_id}/props/{resource_id}"),
+        ("GET", "/api/v1/projects/{project_id}/season-plans"),
+        ("POST", "/api/v1/projects/{project_id}/season-plans"),
+        (
+            "POST",
+            "/api/v1/projects/{project_id}/season-plans/{season_plan_id}/actions",
+        ),
+        (
+            "POST",
+            "/api/v1/projects/{project_id}/season-plans/{season_plan_id}/script-generations",
+        ),
+        (
+            "POST",
+            "/api/v1/projects/{project_id}/season-plans/{season_plan_id}/automation-runs",
+        ),
+        (
+            "GET",
+            "/api/v1/projects/{project_id}/season-plans/{season_plan_id}/script-runs",
+        ),
+        (
+            "PATCH",
+            "/api/v1/projects/{project_id}/season-plans/{season_plan_id}/episodes/{episode_id}",
+        ),
+        (
+            "GET",
+            "/api/v1/projects/{project_id}/season-plans/{season_plan_id}/episodes/{episode_id}/revisions",
+        ),
+        (
+            "POST",
+            "/api/v1/projects/{project_id}/season-plans/{season_plan_id}/episodes/{episode_id}/restore/{revision_id}",
+        ),
+        (
+            "POST",
+            "/api/v1/projects/{project_id}/season-plans/{season_plan_id}/episodes/{episode_id}/regenerate",
+        ),
+        (
+            "POST",
+            "/api/v1/projects/{project_id}/season-plans/{season_plan_id}/episodes/{episode_id}/approve",
+        ),
+        (
+            "POST",
+            "/api/v1/projects/{project_id}/season-plans/{season_plan_id}/episodes/approve-all",
+        ),
+        (
+            "POST",
+            "/api/v1/projects/{project_id}/season-plans/{season_plan_id}/asset-extractions",
+        ),
+        (
+            "GET",
+            "/api/v1/projects/{project_id}/season-plans/{season_plan_id}/asset-candidates",
+        ),
+        (
+            "GET",
+            "/api/v1/projects/{project_id}/season-plans/{season_plan_id}/production-readiness",
+        ),
+        (
+            "POST",
+            "/api/v1/projects/{project_id}/season-plans/{season_plan_id}/production-tasks",
+        ),
+        (
+            "POST",
+            "/api/v1/projects/{project_id}/season-plans/{season_plan_id}/production-jobs",
+        ),
+        (
+            "POST",
+            "/api/v1/projects/{project_id}/season-plans/{season_plan_id}/episodes/{episode_id}/production-job",
+        ),
+        (
+            "GET",
+            "/api/v1/projects/{project_id}/season-plans/{season_plan_id}/quality-report",
+        ),
+        (
+            "GET",
+            "/api/v1/projects/{project_id}/season-plans/{season_plan_id}/continuity-exceptions",
+        ),
+        (
+            "POST",
+            "/api/v1/projects/{project_id}/season-plans/{season_plan_id}/continuity-exceptions",
+        ),
     }
     assert required <= routes
 
@@ -88,6 +172,59 @@ def test_frontend_core_paths_are_registered_and_legacy_paths_are_absent():
     ).read_text(encoding="utf-8")
     assert "scheduled_publish" not in task_dialog
     assert "prepare_task_publishing" not in publishing_service
+
+
+def test_production_snapshot_inherits_project_template_unless_task_overrides_it():
+    project = ProjectModel(id="project-template", name="Drama", mode="drama")
+    project.template = ProjectTemplateModel(
+        id="template-static",
+        project_id=project.id,
+        template_id="static_bulletin_flash",
+        template_version="1",
+        style_preset="dramatic",
+        custom_css=".title { color: white; }",
+        params={"headline": "唐僧取经"},
+    )
+    task = TaskModel(
+        id="task-template",
+        project_id=project.id,
+        title="第一集",
+        generation_settings={},
+    )
+
+    inherited = ProductionContextCompiler.effective_generation_settings(project, task)
+
+    assert inherited["template_id"] == "static_bulletin_flash"
+    assert inherited["template_params"] == {"headline": "唐僧取经"}
+    assert inherited["style_preset"] == "dramatic"
+
+    task.generation_settings = {"template_id": "image_editorial_warm"}
+    overridden = ProductionContextCompiler.effective_generation_settings(project, task)
+    assert overridden["template_id"] == "image_editorial_warm"
+
+
+def test_legacy_retry_detects_when_a_project_template_changed():
+    project = ProjectModel(id="project-retry", name="Drama", mode="drama")
+    project.template = ProjectTemplateModel(
+        id="template-static",
+        project_id=project.id,
+        template_id="static_bulletin_flash",
+        template_version="1",
+    )
+    task = TaskModel(id="task-retry", project_id=project.id, title="第一集")
+    task.project = project
+    snapshot = ProductionContextSnapshotModel(
+        id="snapshot-old-template",
+        task_id=task.id,
+        project_id=project.id,
+        mode="drama",
+        context_hash="0" * 64,
+        context_payload={
+            "task": {"generation_settings": {"template_id": "image_gallery_matted", "template_version": "1"}}
+        },
+    )
+
+    assert ProductionJobService._template_changed(task, snapshot)
 
 
 @pytest.mark.asyncio
@@ -148,6 +285,41 @@ async def test_job_history_and_detail_include_stages_and_artifacts(
     assert detail["stages"][0]["step_key"] == "composition"
     assert detail["artifacts"][0]["kind"] == "final_video"
     assert detail["stages"][0]["artifacts"][0]["id"] == artifact.id
+
+
+@pytest.mark.asyncio
+async def test_replace_task_scenes_api_returns_replacement_scenes(client):
+    project = (
+        await client.post(
+            "/api/v1/projects",
+            json={"name": "Storyboard", "mode": "knowledge", "knowledge_profile": {}},
+        )
+    ).json()["data"]
+    task = (
+        await client.post(
+            f"/api/v1/projects/{project['id']}/tasks",
+            json={"title": "Storyboard task", "detail": {"type": "knowledge", "topic": "Topic"}},
+        )
+    ).json()["data"]
+
+    response = await client.put(
+        f"/api/v1/tasks/{task['id']}/scenes",
+        json={
+            "scenes": [
+                {
+                    "sequence_index": 0,
+                    "narration_text": "第一镜",
+                    "visual_prompt": "A bright studio scene",
+                }
+            ]
+        },
+    )
+
+    assert response.status_code == 200
+    scenes = response.json()["data"]
+    assert len(scenes) == 1
+    assert scenes[0]["task_id"] == task["id"]
+    assert scenes[0]["narration_text"] == "第一镜"
 
 
 @pytest.mark.asyncio
@@ -439,6 +611,7 @@ async def test_all_modes_reach_approved_job_and_artifact(
                         id="closure_character",
                         project_id=project["id"],
                         name="Character",
+                        voice_id="zh-CN-XiaoxiaoNeural",
                         approval_status="approved",
                     ),
                     DramaLocationModel(
@@ -460,8 +633,49 @@ async def test_all_modes_reach_approved_job_and_artifact(
         task = (await client.post(f"/api/v1/projects/{project['id']}/tasks", json={
             "title": f"{mode} task", "detail": detail,
         })).json()["data"]
+        if mode == "drama":
+            storyboard = await client.put(
+                f"/api/v1/tasks/{task['id']}/drama-storyboard",
+                json={
+                    "scenes": [
+                        {
+                            "title": "Opening",
+                            "location_id": "closure_location",
+                            "shots": [
+                                {
+                                    "action": "Character enters the location.",
+                                    "character_ids": ["closure_character"],
+                                    "location_id": "closure_location",
+                                    "visual_prompt": "Character in location",
+                                }
+                            ],
+                        }
+                    ]
+                },
+            )
+            assert storyboard.status_code == 200
+            approved_storyboard = await client.post(
+                f"/api/v1/tasks/{task['id']}/drama-storyboard/approve"
+            )
+            assert approved_storyboard.status_code == 200
+            shot_id = storyboard.json()["data"][0]["shots"][0]["id"]
+            test_session.add(
+                DramaTaskDialogueLineModel(
+                    id="closure_dialogue",
+                    shot_id=shot_id,
+                    sequence_index=0,
+                    character_id="closure_character",
+                    speaker_name="Character",
+                    text="I am here.",
+                    delivery="calm",
+                    timing_hint="opening",
+                )
+            )
+            await test_session.commit()
         await client.post(f"/api/v1/tasks/{task['id']}/approve")
-        job = (await client.post(f"/api/v1/tasks/{task['id']}/jobs")).json()["data"]
+        job_response = await client.post(f"/api/v1/tasks/{task['id']}/jobs")
+        assert job_response.status_code == 201, job_response.text
+        job = job_response.json()["data"]
         run = WorkflowStepRunModel(
             id=f"closure_run_{mode}",
             task_id=task["id"],

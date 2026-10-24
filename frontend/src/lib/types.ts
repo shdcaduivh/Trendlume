@@ -54,7 +54,7 @@ export interface ProductionRecipe {
 export type DramaSourceType = "idea" | "script";
 export type DramaStage = "story" | "bible" | "assets" | "episode" | "storyboard" | "approval";
 export type DramaWorkflowStatus = "draft" | "in_progress" | "paused" | "completed" | "failed";
-export type DramaApprovalStatus = "draft" | "in_review" | "approved" | "changes_requested";
+export type DramaApprovalStatus = "draft" | "pending" | "in_review" | "approved" | "changes_requested";
 export type CreativeAngle =
   | "direct"
   | "pain_point"
@@ -359,6 +359,27 @@ export interface DramaCharacter {
   updated_at: string;
 }
 
+export interface DramaResourceDraft {
+  description: string;
+  continuity_notes: string;
+  wardrobe_notes: string;
+  voice_delivery: string;
+}
+
+export interface DramaResourceBulkApprovalResult {
+  approved_count: number;
+  resource_ids: string[];
+}
+
+export interface DramaReferenceImageGenerationResult {
+  resource_id: string;
+  kind: "character" | "location" | "prop";
+  name: string;
+  status: "generated" | "skipped" | "failed";
+  asset_id?: string | null;
+  error?: string | null;
+}
+
 export interface DramaLocation {
   id: string;
   project_id: string;
@@ -376,6 +397,59 @@ export interface DramaProp {
   continuity_data: Record<string, any>;
   approval_status: DramaApprovalStatus;
 }
+
+export type DramaSeasonPlanStatus = "draft" | "ready_for_script" | "paused" | "terminated";
+export type DramaSeasonPlanAction = "confirm_script" | "pause" | "resume" | "terminate";
+
+export interface DramaSeasonEpisode {
+  id: string;
+  episode_number: number;
+  title: string;
+  synopsis: string;
+  core_conflict: string;
+  turning_point: string;
+  ending_hook: string;
+  opening_continuity: string;
+  scenes: Array<Record<string, unknown>>;
+  script_text: string;
+  status: string;
+  revision: number;
+  updated_at: string;
+}
+
+export interface DramaSeasonPlan {
+  id: string;
+  project_id: string;
+  premise: string;
+  genre: string;
+  episode_count: number;
+  episode_duration_seconds: number;
+  aspect_ratio: AspectRatio;
+  status: DramaSeasonPlanStatus;
+  paused_from_status?: DramaSeasonPlanStatus | null;
+  control_reason: string;
+  revision: number;
+  created_at: string;
+  updated_at: string;
+  episodes: DramaSeasonEpisode[];
+}
+
+export interface DramaSeasonScriptRun {
+  id: string;
+  status: string;
+  model_name: string;
+  prompt_version: string;
+  input_summary: string;
+  result_summary: string;
+  error_message: string;
+  created_at: string;
+  completed_at?: string | null;
+}
+export interface DramaAssetCandidate { id: string; kind: string; name: string; description: string; details: Record<string, unknown>; episode_numbers: number[]; evidence: string[]; status: string; linked_resource_id?: string | null; }
+export interface DramaEpisodeImpact { episode_id: string; revision: number; affected_episode_numbers: number[]; affected_candidate_ids: string[]; affected_task_ids: string[]; requires_reapproval: boolean; }
+export interface DramaEpisodeRevision { id: string; revision: number; snapshot: Record<string, unknown>; created_at: string; }
+export interface DramaSeasonQualityReport { ready_for_delivery: boolean; issues: string[]; }
+export interface DramaContinuityException { id: string; issue_key: string; reason: string; episode_numbers: number[]; created_at: string; }
 
 export interface DramaDialogueLine {
   id: string;
@@ -915,6 +989,62 @@ export interface ImageGenerationTestResult extends ProviderTestResult {
   width?: number;
   height?: number;
   format?: string;
+}
+
+export interface LogPage<T> {
+  items: T[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export interface ModelCallLog {
+  id: string;
+  task_id?: string | null;
+  job_id?: string | null;
+  step_run_id?: string | null;
+  prompt_id: string;
+  prompt_version: string;
+  provider: string;
+  model?: string | null;
+  started_at: string;
+  completed_at: string;
+  latency_ms: number;
+  status: string;
+  failure_category?: string | null;
+  temperature?: number | null;
+  max_tokens?: number | null;
+  mode: string;
+  native_json_schema: boolean;
+  repair_count: number;
+  fallback_count: number;
+  input_sha256: string;
+  input_chars: number;
+  output_sha256?: string | null;
+  output_chars?: number | null;
+  token_usage?: Record<string, number> | null;
+  error_summary?: string | null;
+  created_at: string;
+}
+
+export interface WorkflowStepLog {
+  id: string;
+  task_id: string;
+  job_id: string;
+  task_title?: string | null;
+  step_key: string;
+  unit_key: string;
+  attempt: number;
+  status: string;
+  validity: string;
+  reused_from_id?: string | null;
+  started_at: string;
+  completed_at?: string | null;
+  duration_ms?: number | null;
+  error_message?: string | null;
+  warning?: string | null;
+  input_fingerprint: string;
+  artifact_count: number;
 }
 
 export type SystemConfigStatus =

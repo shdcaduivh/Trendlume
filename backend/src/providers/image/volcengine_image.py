@@ -19,7 +19,7 @@ class VolcengineImageProvider:
 
     name = "volcengine"
     DEFAULT_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
-    DEFAULT_MODEL = "doubao-seedream-5-0-260128"
+    DEFAULT_MODEL = "doubao-seedream-5-0-flash-260915"
     MIN_PIXELS = 3_686_400
 
     def __init__(
@@ -110,8 +110,12 @@ class VolcengineImageProvider:
             "response_format": self.response_format,
             "stream": False,
             "watermark": self.watermark,
-            "sequential_image_generation": "disabled",
         }
+        # Seedream 5.0 pro/flash only generate a single image and reject the
+        # legacy sequential-image option. Older Seedream models still require
+        # it to explicitly select single-image generation.
+        if not self.model.startswith(("doubao-seedream-5-0-pro-", "doubao-seedream-5-0-flash-")):
+            payload["sequential_image_generation"] = "disabled"
         url = f"{self.base_url}/images/generations"
 
         try:
@@ -182,6 +186,7 @@ class VolcengineImageProvider:
         except ProviderException:
             raise
         except httpx.RequestError as exc:
-            raise ProviderException(self.name, f"连接火山方舟图像服务失败: {exc}") from exc
+            detail = redact_sensitive_text(str(exc)).strip() or type(exc).__name__
+            raise ProviderException(self.name, f"连接火山方舟图像服务失败: {detail}") from exc
         except Exception as exc:
             raise ProviderException(self.name, f"火山方舟图像生成失败: {exc}") from exc

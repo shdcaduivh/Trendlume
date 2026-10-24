@@ -1,4 +1,5 @@
 import asyncio
+import re
 import subprocess
 import uuid
 from collections.abc import Callable, Coroutine
@@ -33,6 +34,7 @@ class RenderingService:
     DURATION_TOLERANCE_SECONDS = 0.25
     COMPOSITION_FORMAT_VERSION = "4"
     ONLINE_SCENE_RENDER_FORMAT_VERSION = "online-layout-v1"
+    _ass_filter_available: bool | None = None
 
     def __init__(
         self,
@@ -77,8 +79,14 @@ class RenderingService:
             res = await asyncio.to_thread(_exec)
             if res.returncode != 0:
                 err_text = res.stderr.decode("utf-8", errors="ignore")
-                logger.error(f"FFmpeg command failed (code {res.returncode}): {err_text[:300]}")
-                raise ValidationException(f"FFmpeg 渲染执行失败 (code {res.returncode}): {err_text[:200]}")
+                # FFmpeg writes version/configuration first and the actionable
+                # failure at the end. Returning only the prefix hid errors such
+                # as a missing optional filter from creators and support logs.
+                detail = err_text[-1600:].strip()
+                logger.error(f"FFmpeg command failed (code {res.returncode}): {detail}")
+                raise ValidationException(
+                    f"FFmpeg 渲染执行失败 (code {res.returncode}): {detail}"
+                )
 
             if not output_path.exists() or output_path.stat().st_size == 0:
                 raise ValidationException(f"FFmpeg 执行完成但未生成有效媒体文件: {output_path.name}")
@@ -123,8 +131,42 @@ class RenderingService:
             generation_settings.get("content_mode"),
             template_type=template_item["template_type"],
         )
+        template_id, content_mode = template_catalog.resolve_execution_template(
+            template_id,
+            content_mode=content_mode,
+            aspect_ratio=str(template_item.get("aspect_ratio") or "9:16"),
+        )
+        template_item = template_catalog.get(template_id)
         if not is_content_mode_supported(content_mode, template_item["template_type"]):
             raise ValidationException(f"模板 {template_id} 不支持内容模式 {content_mode}")
+
+        # A legacy text-mode task can be promoted to generated_video when its
+        # selected visual template proves it was intended as a visual project.
+        # Rendering must then create the missing dynamic source first rather
+        # than incorrectly treating it as an uploaded-video requirement.
+        if media_asset is None and content_mode == "generated_video":
+            from src.services.generation_service import GenerationService
+
+            generator = GenerationService(
+                self.session,
+                storage=self.storage,
+                execution_context=self.execution_context,
+                production_settings={
+                    **generation_settings,
+                    "template_id": template_id,
+                    "template_version": template_item.get("version"),
+                    "content_mode": content_mode,
+                },
+            )
+            await generator.generate_scene_video(scene.id)
+            scene = await self.scene_repo.get_by_id(scene.id)
+            media_asset = (
+                await self.asset_repo.get_by_id(scene.media_asset_id)
+                if scene and scene.media_asset_id
+                else None
+            )
+            if media_asset is None:
+                raise ValidationException("动态分镜生成后未返回视频素材，请重试该分镜。")
         external_material_mode = content_mode == "online_asset"
 
         canvas_width = int(template_item.get("width") or 1080)
@@ -168,6 +210,12 @@ class RenderingService:
             subtitle_file.parent.mkdir(parents=True, exist_ok=True)
             subtitle_file.write_text(
                 self._ass_subtitles(subtitle_items, duration), encoding="utf-8"
+            )
+        subtitle_burned = bool(subtitle_file) and await self._supports_ass_filter()
+        if subtitle_file and not subtitle_burned:
+            logger.warning(
+                "FFmpeg lacks the ass subtitle filter; scene clip will render without burned-in subtitles. "
+                "The timeline subtitle artifacts are retained."
             )
         if self.execution_context:
             await self.execution_context.fence(self.session)
@@ -248,14 +296,14 @@ class RenderingService:
                         "eof_action=repeat[media];"
                         "[media][1:v]overlay=0:0:format=auto:eof_action=repeat[v]"
                     )
-                if subtitle_file:
+                if subtitle_burned and subtitle_file:
                     filter_graph += (
                         f";[v]ass=filename='{self._ffmpeg_filter_path(subtitle_file)}'[v_subtitled]"
                     )
                     video_map = "[v_subtitled]"
                 cmd += ["-filter_complex", filter_graph, "-map", video_map]
             else:
-                if subtitle_file:
+                if subtitle_burned and subtitle_file:
                     cmd += [
                         "-filter_complex",
                         f"[0:v]ass=filename='{self._ffmpeg_filter_path(subtitle_file)}'[v_subtitled]",
@@ -330,7 +378,7 @@ class RenderingService:
                     rendered_probe.duration_seconds if rendered_probe else duration
                 ),
                 "duration_source": "ffprobe" if rendered_probe else "scene_duration",
-                "subtitle_burned": subtitle_line_count > 0,
+                "subtitle_burned": subtitle_burned,
                 "subtitle_line_count": subtitle_line_count,
             },
         )
@@ -419,6 +467,40 @@ class RenderingService:
 
         return str(path).replace("\\", "/").replace(":", r"\:").replace("'", r"\'")
 
+    @staticmethod
+    def _filters_include_ass_filter(output: str) -> bool:
+        """Read the machine-readable-enough ``ffmpeg -filters`` listing."""
+
+        return bool(re.search(r"^\s*[.A-Z|]+\s+ass\s", output, flags=re.MULTILINE))
+
+    @classmethod
+    async def _supports_ass_filter(cls) -> bool:
+        """Detect once whether the host FFmpeg was built with libass support."""
+
+        if cls._ass_filter_available is not None:
+            return cls._ass_filter_available
+
+        def _probe() -> subprocess.CompletedProcess[bytes]:
+            return subprocess.run(
+                ["ffmpeg", "-hide_banner", "-filters"],
+                capture_output=True,
+                check=False,
+                timeout=10,
+            )
+
+        try:
+            result = await asyncio.to_thread(_probe)
+            listing = (result.stdout + result.stderr).decode("utf-8", errors="ignore")
+            cls._ass_filter_available = (
+                result.returncode == 0 and cls._filters_include_ass_filter(listing)
+            )
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            # The normal render path will give the standard actionable FFmpeg
+            # installation error.  Avoid presenting a misleading subtitle-only
+            # failure before it gets there.
+            cls._ass_filter_available = False
+        return cls._ass_filter_available
+
     async def _validate_media_file(
         self,
         path: Path,
@@ -481,6 +563,11 @@ class RenderingService:
         content_mode = resolve_content_mode(
             generation_settings.get("content_mode"),
             template_type=(template_item or {}).get("template_type"),
+        )
+        template_id, content_mode = template_catalog.resolve_execution_template(
+            template_id,
+            content_mode=content_mode,
+            aspect_ratio=str((template_item or {}).get("aspect_ratio") or "9:16"),
         )
         expected_scene_render_version = (
             self.ONLINE_SCENE_RENDER_FORMAT_VERSION
@@ -709,8 +796,10 @@ class RenderingService:
                 "task_id": task_id,
                 "type": "final_composition",
                 "ffmpeg_commands": list(self.commands),
-                "template_id": (task.generation_settings or {}).get("template_id", "image_gallery_matted"),
-                "template_version": (task.generation_settings or {}).get("template_version", "1"),
+                # Record the resolved executable template, not a legacy
+                # incompatible preference that was repaired at render time.
+                "template_id": template_id,
+                "template_version": (template_item or {}).get("version", "1"),
                 "content_mode": content_mode,
                 "layout_strategy": (
                     "online_cover_blurred_background"
@@ -736,9 +825,9 @@ class RenderingService:
             "final_video_asset_id": final_asset.id,
             "final_video_url": self.storage.get_url(final_asset.file_path),
             "final_video_path": final_asset.file_path,
-            "template_id": (task.generation_settings or {}).get("template_id", "image_gallery_matted"),
-            "template_version": (task.generation_settings or {}).get("template_version", "1"),
-            "content_mode": (task.generation_settings or {}).get("content_mode", "generated_image"),
+            "template_id": template_id,
+            "template_version": (template_item or {}).get("version", "1"),
+            "content_mode": content_mode,
             "total_duration": round(actual_final_duration, 2),
             "total_duration_seconds": round(actual_final_duration, 2),
             "bgm_enabled": bool(bgm_asset),

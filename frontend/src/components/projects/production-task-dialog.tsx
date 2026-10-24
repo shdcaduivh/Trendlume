@@ -254,7 +254,9 @@ export function ProductionTaskDialog({
     if (!open) return;
     const defaults = project?.default_production_settings || {};
     setContentMode(
-      isContentMode(defaults.content_mode)
+      isDrama
+        ? "generated_video"
+        : isContentMode(defaults.content_mode)
         ? defaults.content_mode
         : "generated_image",
     );

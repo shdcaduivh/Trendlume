@@ -139,6 +139,7 @@ class Settings(BaseSettings):
     comfyui_video_workflow: str | None = None
     tavily_api_key: str | None = None
     pexels_api_key: str | None = None
+    pixabay_api_key: str | None = None
 
     def model_post_init(self, __context) -> None:
         if not self.database_url:

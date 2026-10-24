@@ -38,6 +38,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { ProductionTaskDialog } from "@/components/projects/production-task-dialog";
 import { DramaResourceWorkspace } from "@/components/projects/drama-resource-workspace";
+import { DramaSeasonWorkspace } from "@/components/projects/drama-season-workspace";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Select } from "@/components/ui/field";
 import { IconButton } from "@/components/ui/icon-button";
@@ -448,6 +449,11 @@ export default function ProjectDetailPage() {
             项目素材 ({assets.length})
           </TabsTrigger>
           {project.mode === "drama" && (
+            <TabsTrigger value="drama-season" className="text-sm px-3.5 py-1.5">
+              剧季自动化
+            </TabsTrigger>
+          )}
+          {project.mode === "drama" && (
             <TabsTrigger value="drama-bible" className="text-sm px-3.5 py-1.5">
               连续性资料库
             </TabsTrigger>
@@ -636,6 +642,11 @@ export default function ProjectDetailPage() {
             </div>
           )}
         </TabsContent>
+        {project.mode === "drama" && (
+          <TabsContent value="drama-season" className="space-y-4">
+            <DramaSeasonWorkspace projectId={projectId} />
+          </TabsContent>
+        )}
         {project.mode === "drama" && (
           <TabsContent value="drama-bible" className="space-y-4">
             <DramaResourceWorkspace projectId={projectId} />

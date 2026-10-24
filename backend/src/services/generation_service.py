@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.exceptions import NotFoundException, ProviderException, ValidationException
 from src.core.security import redact_sensitive_text
+from src.domain.content_modes import resolve_content_mode
 from src.domain.enums import AssetType, ProductionMode, VisualRole
 from src.models.scene import SceneModel
 from src.models.task import TaskModel
@@ -46,6 +47,7 @@ from src.services.media_probe import media_probe_service
 from src.services.prompt_observability import PromptCallContext, PromptObservationRecorder
 from src.services.prompt_registry import prompt_registry
 from src.services.provider_manager import ProviderManager
+from src.services.rendering_service import RenderingService
 from src.services.scene_service import SceneService
 from src.services.template_catalog import template_catalog
 from src.storage.local_storage import LocalStorageService, local_storage
@@ -840,6 +842,16 @@ class GenerationService:
         """Use the selected template's media contract, as the Demo does."""
         payload = self._task_settings(task)
         template_id = payload.get("template_id", "image_gallery_matted")
+        template = template_catalog.get(template_id)
+        content_mode = resolve_content_mode(
+            payload.get("content_mode"),
+            template_type=(template or {}).get("template_type"),
+        )
+        template_id, _ = template_catalog.resolve_execution_template(
+            template_id,
+            content_mode=content_mode,
+            aspect_ratio=project_aspect_ratio,
+        )
         template = template_catalog.get(template_id)
         if not template:
             width, height = self._default_media_dimensions(project_aspect_ratio)
@@ -2062,6 +2074,183 @@ class GenerationService:
             await self.execution_context.fence(self.session)
         await self.scene_repo.update(scene)
         return scene
+
+    async def generate_drama_scene_audio(
+        self,
+        scene_id: str,
+        dialogue_lines: list[dict[str, Any]],
+        characters: list[dict[str, Any]],
+    ) -> SceneModel:
+        """Generate one TTS asset per Drama dialogue line, then mix them into a scene track.
+
+        The individual assets remain attached through the mixdown metadata so a
+        future re-voice operation can replace one character line without
+        silently reverting the complete scene to a global narrator voice.
+        """
+        scene = await self.scene_repo.get_by_id(scene_id)
+        if not scene:
+            raise NotFoundException("Scene", scene_id)
+        task = await self.task_repo.get_by_id(scene.task_id)
+        lines = sorted(
+            [line for line in dialogue_lines if str(line.get("text") or "").strip()],
+            key=lambda line: int(line.get("sequence_index") or 0),
+        )
+        if not lines:
+            raise ValidationException("Drama 镜头缺少角色对白，不能回退为单一旁白。")
+
+        character_by_id = {str(item.get("id")): item for item in characters}
+        resolved: list[tuple[dict[str, Any], dict[str, Any], str, float, str]] = []
+        missing: list[str] = []
+        for line in lines:
+            character = character_by_id.get(str(line.get("character_id") or ""))
+            appearance = (character or {}).get("appearance_rules") or {}
+            profile = appearance.get("voice_profile") or {}
+            voice_id = str((character or {}).get("voice_id") or profile.get("voice_id") or "").strip()
+            if not character or not voice_id:
+                missing.append(str(line.get("speaker_name") or "未命名角色"))
+                continue
+            try:
+                speed = float(profile.get("speed") or 1.0)
+            except (TypeError, ValueError):
+                speed = 1.0
+            speed = min(2.0, max(0.5, speed))
+            resolved.append((line, character, voice_id, speed, str(profile.get("delivery") or line.get("delivery") or "")))
+        if missing:
+            raise ValidationException("以下角色缺少独立音色，不能生成配音：" + "、".join(sorted(set(missing))))
+
+        await self._set_scene_generation_status(scene, "tts", "generating")
+        try:
+            tts_provider = await self._get_tts_provider()
+        except Exception as exc:
+            await self._set_scene_generation_status(scene, "tts", "failed", str(exc))
+            await self.session.commit()
+            raise
+
+        line_assets = []
+        mix_path = None
+        mix_asset = None
+        try:
+            timeline: list[dict[str, Any]] = []
+            offset = 0.0
+            for line, character, voice_id, speed, delivery in resolved:
+                if self.execution_context:
+                    await self.execution_context.fence(self.session)
+                await self.session.commit()
+                result = await tts_provider.synthesize(str(line["text"]), voice_id=voice_id, speed=speed)
+                if not result.audio_bytes:
+                    raise ValidationException(f"角色 {character.get('name') or line.get('speaker_name')} 的 TTS 返回空音频。")
+                asset = await self.asset_service.save_asset(
+                    content=result.audio_bytes,
+                    file_name=f"dialogue_{scene.id}_{line.get('id') or uuid.uuid4().hex[:6]}.{result.format}",
+                    mime_type=result.mime_type,
+                    asset_type=AssetType.AUDIO,
+                    project_id=task.project_id if task else None,
+                    duration_seconds=float(result.duration_seconds or 0.0) or None,
+                    metadata={
+                        "kind": "drama_dialogue_line",
+                        "scene_id": scene.id,
+                        "dialogue_line_id": line.get("id"),
+                        "character_id": character.get("id"),
+                        "character_name": character.get("name"),
+                        "speaker_name": line.get("speaker_name"),
+                        "voice_id": voice_id,
+                        "speed": speed,
+                        "delivery": delivery,
+                        "provider": getattr(tts_provider, "name", "unknown"),
+                    },
+                )
+                probe = await media_probe_service.probe(self.storage.get_path(asset.file_path))
+                if not probe.has_audio or not probe.audio_duration:
+                    await self.asset_service.delete_asset(asset.id)
+                    raise ValidationException(f"角色 {character.get('name') or line.get('speaker_name')} 的配音没有可用音频流。")
+                asset.duration_seconds = probe.audio_duration
+                asset.metadata_json = {
+                    **(asset.metadata_json or {}),
+                    "actual_duration_seconds": probe.audio_duration,
+                    "duration_source": "tts_probe",
+                }
+                await self.asset_service.asset_repo.update(asset)
+                line_assets.append(asset)
+                timeline.append({
+                    "dialogue_line_id": line.get("id"),
+                    "character_id": character.get("id"),
+                    "speaker_name": line.get("speaker_name") or character.get("name"),
+                    "text": str(line["text"]),
+                    "audio_asset_id": asset.id,
+                    "start": offset,
+                    "end": offset + probe.audio_duration,
+                    "delivery": delivery,
+                })
+                offset += probe.audio_duration
+
+            if len(line_assets) == 1:
+                # A line asset is already a valid mixdown for a one-line shot.
+                mix_asset = line_assets[0]
+            else:
+                mix_path = self.storage.get_path(f"cache/drama_dialogue_mix_{scene.id}_{uuid.uuid4().hex[:8]}.m4a")
+                mix_path.parent.mkdir(parents=True, exist_ok=True)
+                command = ["ffmpeg", "-y"]
+                for asset in line_assets:
+                    command.extend(["-i", str(self.storage.get_path(asset.file_path))])
+                command.extend([
+                    "-filter_complex", f"concat=n={len(line_assets)}:v=0:a=1[aout]",
+                    "-map", "[aout]", "-c:a", "aac", "-b:a", "192k", str(mix_path),
+                ])
+                renderer = RenderingService(
+                    self.session, storage=self.storage, execution_context=self.execution_context,
+                )
+                await renderer._run_ffmpeg_command(command, mix_path, timeout=120.0)
+                mix_probe = await media_probe_service.probe(mix_path)
+                if not mix_probe.has_audio or not mix_probe.audio_duration:
+                    raise ValidationException("角色配音合成后没有可用音频流。")
+                mix_asset = await self.asset_service.save_asset_from_file(
+                    mix_path,
+                    f"drama_dialogue_mix_{scene.id}.m4a",
+                    "audio/mp4",
+                    AssetType.AUDIO,
+                    project_id=task.project_id if task else None,
+                    duration_seconds=mix_probe.audio_duration,
+                    metadata={
+                        "kind": "drama_dialogue_mixdown",
+                        "scene_id": scene.id,
+                        "dialogue_audio_asset_ids": [asset.id for asset in line_assets],
+                        "provider": getattr(tts_provider, "name", "unknown"),
+                        "duration_source": "tts_mix_probe",
+                    },
+                )
+
+            if mix_asset is None:
+                raise ValidationException("角色配音未生成可用的合成音频。")
+            duration = float(mix_asset.duration_seconds or offset)
+            scene.audio_asset_id = mix_asset.id
+            scene.duration_seconds = duration
+            scene.layout_params = {
+                **(scene.layout_params or {}),
+                "tts_provider": getattr(tts_provider, "name", "unknown"),
+                "tts_mode": "per_character_dialogue",
+                "dialogue_timeline": timeline,
+                "dialogue_audio_asset_ids": [asset.id for asset in line_assets],
+                "actual_duration_seconds": duration,
+                "duration_source": "tts_mix_probe" if len(line_assets) > 1 else "tts_probe",
+            }
+            await self._set_scene_generation_status(scene, "tts", "completed")
+            if self.execution_context:
+                await self.execution_context.fence(self.session)
+            await self.scene_repo.update(scene)
+            return scene
+        except Exception as exc:
+            if mix_asset and mix_asset not in line_assets:
+                await self.asset_service.delete_asset(mix_asset.id)
+            for asset in line_assets:
+                await self.asset_service.delete_asset(asset.id)
+            await self._set_scene_generation_status(scene, "tts", "failed", str(exc))
+            if self.execution_context:
+                await self.execution_context.fence(self.session)
+            await self.session.commit()
+            raise
+        finally:
+            if mix_path and mix_path.exists():
+                await asyncio.to_thread(mix_path.unlink)
 
     @staticmethod
     def _provider_accepts(

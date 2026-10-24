@@ -29,6 +29,26 @@ def test_recipe_planners_keep_mode_and_per_scene_strategy_explicit():
     assert resolve_recipe("drama", "drama_reference_i2v").default_strategy == MediaStrategy.IMAGE_TO_VIDEO
 
 
+def test_drama_plan_never_silently_keeps_a_static_or_image_only_strategy():
+    scene = [{"id": "shot_1", "visual_role": "concept", "production_metadata": {}}]
+
+    reference_plan = compile_production_plan(
+        "drama",
+        {"recipe_id": "drama_reference_i2v", "content_mode": "generated_video"},
+        scene,
+        default_reference_asset_ids=["reference_image"],
+    )
+    assert reference_plan.scene_plans["shot_1"].strategy == MediaStrategy.IMAGE_TO_VIDEO
+
+    legacy_animatic_plan = compile_production_plan(
+        "drama",
+        {"recipe_id": "drama_animatic", "content_mode": "static"},
+        scene,
+    )
+    assert legacy_animatic_plan.scene_plans["shot_1"].strategy == MediaStrategy.TEXT_TO_VIDEO
+    assert resolve_recipe("drama", None).recipe_id == "drama_reference_i2v"
+
+
 def test_explicit_generated_image_mode_overrides_smart_mix_material_rules():
     scenes = [
         {"id": "example", "visual_role": "example", "production_metadata": {}},

@@ -204,23 +204,28 @@ RECIPES: dict[str, ProductionRecipe] = {
             recipe_id="drama_animatic",
             mode=ProductionMode.DRAMA,
             name="动态漫 / 低成本预演",
-            description="显式低成本预演，使用有限 I2V 或模板运动。",
+            description="逐镜生成动态视频；可使用文生视频、图生视频或上传视频。",
             cost_tier="medium",
+            required_capabilities=frozenset({"video"}),
             allowed_strategies=frozenset(
-                {MediaStrategy.IMAGE_TO_VIDEO, MediaStrategy.UPLOADED_ASSET}
+                {
+                    MediaStrategy.TEXT_TO_VIDEO,
+                    MediaStrategy.IMAGE_TO_VIDEO,
+                    MediaStrategy.UPLOADED_ASSET,
+                }
             ),
-            default_strategy=MediaStrategy.UPLOADED_ASSET,
+            default_strategy=MediaStrategy.TEXT_TO_VIDEO,
         ),
     )
 }
 
 DEFAULT_RECIPE_IDS = {
-    # Tasks created by older clients omit recipe_id. Keep that implicit path
-    # cheap and deterministic; the current UI explicitly selects recommended
-    # defaults such as knowledge_smart_mix and drama_reference_i2v.
+    # Tasks created by older clients omit recipe_id.  Drama must not silently
+    # fall back to static cards: use the reference-driven dynamic recipe and
+    # let its production gate request missing reference assets explicitly.
     ProductionMode.KNOWLEDGE: "knowledge_quick",
     ProductionMode.COMMERCE: "commerce_product_showcase",
-    ProductionMode.DRAMA: "drama_animatic",
+    ProductionMode.DRAMA: "drama_reference_i2v",
 }
 
 
@@ -264,6 +269,23 @@ def compile_production_plan(
     recipe = resolve_recipe(normalized, settings.get("recipe_id"))
     rules = _knowledge_rules(recipe.recipe_id)
     requested_strategy = media_strategy_for_content_mode(settings.get("content_mode"))
+    if normalized == ProductionMode.DRAMA:
+        # A drama scene must result in a moving clip.  Older tasks commonly
+        # carry ``static`` or ``generated_image`` from a generic task form;
+        # interpret those legacy values as an instruction to build a dynamic
+        # scene instead of rendering a pan/zoom of a character reference.
+        if recipe.recipe_id == "drama_reference_i2v" and requested_strategy in {
+            None,
+            MediaStrategy.STATIC_CARD,
+            MediaStrategy.TEXT_TO_IMAGE,
+            MediaStrategy.TEXT_TO_VIDEO,
+        }:
+            requested_strategy = MediaStrategy.IMAGE_TO_VIDEO
+        elif requested_strategy in {
+            MediaStrategy.STATIC_CARD,
+            MediaStrategy.TEXT_TO_IMAGE,
+        }:
+            requested_strategy = MediaStrategy.TEXT_TO_VIDEO
     if requested_strategy is not None:
         if requested_strategy not in recipe.allowed_strategies:
             raise ValidationException(

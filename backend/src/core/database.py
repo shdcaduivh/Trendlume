@@ -85,6 +85,12 @@ _REQUIRED_TABLES = {
     "drama_task_scenes",
     "drama_task_shots",
     "drama_task_dialogue_lines",
+    "drama_season_plans",
+    "drama_season_episodes",
+    "drama_season_script_runs",
+    "drama_asset_candidates",
+    "drama_season_episode_revisions",
+    "drama_continuity_exceptions",
     "knowledge_project_profiles",
     "commerce_project_profiles",
 }
@@ -97,6 +103,8 @@ _REQUIRED_COLUMNS = {
     "scenes": {"visual_role", "claim_refs", "source_refs", "production_metadata"},
     "workflow_jobs": {"lease_token", "production_context_snapshot_id"},
     "workflow_step_runs": {"input_fingerprint", "output_payload", "validity"},
+    "drama_season_episodes": {"opening_continuity"},
+    "drama_asset_candidates": {"details"},
     "project_templates": {"template_id", "template_version"},
     "provider_configs": {
         "last_test_connected",
@@ -104,7 +112,13 @@ _REQUIRED_COLUMNS = {
         "last_test_message",
         "last_test_latency_ms",
     },
-    "production_context_snapshots": {"task_id", "project_id", "mode", "context_hash", "context_payload"},
+    "production_context_snapshots": {
+        "task_id",
+        "project_id",
+        "mode",
+        "context_hash",
+        "context_payload",
+    },
     "knowledge_project_profiles": {"project_id", "positioning", "evidence_strategy"},
     "commerce_project_profiles": {"project_id", "brand", "marketing_goal", "platform_defaults"},
     "knowledge_task_details": {"task_id", "topic", "claims", "sources", "review_status"},
@@ -139,9 +153,9 @@ async def verify_schema(database_engine: AsyncEngine | None = None) -> list[str]
             revision = connection.exec_driver_sql(
                 "SELECT version_num FROM alembic_version"
             ).scalar_one_or_none()
-            if revision != "001":
+            if revision != "008":
                 missing.append(
-                    f"unsupported database revision {revision or 'none'}; recreate the database with revision 001"
+                    f"database revision {revision or 'none'} is outdated; run alembic upgrade head"
                 )
 
         for table_name, required_columns in _REQUIRED_COLUMNS.items():

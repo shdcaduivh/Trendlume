@@ -31,6 +31,7 @@ from src.providers.llm.openai_client import (
 )
 from src.providers.llm.protocol import LLMProvider
 from src.providers.materials.pexels import PexelsVideoProvider
+from src.providers.materials.pixabay import PixabayVideoProvider
 from src.providers.materials.protocol import MaterialProvider
 from src.providers.publishing.douyin import DouyinPublishingProvider
 from src.providers.search.protocol import SearchProvider
@@ -107,8 +108,8 @@ class ProviderManager:
                         'provider_name': model.provider_name, 'display_name': model.display_name,
                         'config': self._snapshot_config(model.config or {}),
                     }
-                    if model.provider_type == 'material' and model.provider_name == 'pexels':
-                        entry['version'] = PexelsVideoProvider.cache_version
+                    if model.provider_type == 'material' and model.provider_name in {'pexels', 'pixabay'}:
+                        entry['version'] = {'pexels': PexelsVideoProvider.cache_version, 'pixabay': PixabayVideoProvider.cache_version}[model.provider_name]
                     result[category] = entry
             self.snapshot = result
         if search_provider_id and (self.snapshot.get('search') or {}).get('id') != search_provider_id:
@@ -127,7 +128,7 @@ class ProviderManager:
                 'provider_name': model.provider_name,
                 'display_name': model.display_name,
                 'config': self._snapshot_config(model.config or {}),
-                'version': PexelsVideoProvider.cache_version,
+                'version': {'pexels': PexelsVideoProvider.cache_version, 'pixabay': PixabayVideoProvider.cache_version}[model.provider_name],
             }
         from src.services.workflow_runtime import sha256_file
         from src.services.workflow_service import workflow_service
@@ -204,8 +205,8 @@ class ProviderManager:
             if model.provider_name == "tavily" and not str(creds.get("api_key") or "").strip():
                 missing.append("Tavily API Key")
         elif model.provider_type == "material":
-            if model.provider_name == "pexels" and not str(creds.get("api_key") or "").strip():
-                missing.append("Pexels API Key")
+            if model.provider_name in {"pexels", "pixabay"} and not str(creds.get("api_key") or "").strip():
+                missing.append(f"{model.provider_name.title()} API Key")
         elif model.provider_type in {"image", "video"}:
             if not str(cfg.get("base_url") or "").strip():
                 missing.append("Base URL")
@@ -629,15 +630,16 @@ class ProviderManager:
         """Get the enabled online-material provider from the encrypted catalog."""
         model = await self._resolve_model("material", provider_id)
         if not model:
-            raise ValidationException("未配置在线素材服务，请前往【系统设置】配置 Pexels API Key。")
+            raise ValidationException("未配置在线素材服务，请前往【系统设置】配置 Provider API Key。")
         creds = secret_cipher.decrypt_dict(model.credentials_encrypted)
         cfg = model.config or {}
-        if model.provider_name != "pexels":
-            raise ValidationException(f"不支持的在线素材 Provider 实现: {model.provider_name}")
         api_key = str(creds.get("api_key") or "").strip()
         if not api_key:
-            raise ValidationException("Pexels 在线素材服务未配置 API Key。")
-        return PexelsVideoProvider(
+            raise ValidationException(f"{model.provider_name.title()} 在线素材服务未配置 API Key。")
+        provider_class = {"pexels": PexelsVideoProvider, "pixabay": PixabayVideoProvider}.get(model.provider_name)
+        if provider_class is None:
+            raise ValidationException(f"不支持的在线素材 Provider 实现: {model.provider_name}")
+        return provider_class(
             api_key=api_key,
             timeout_seconds=float(cfg.get("timeout", 15.0)),
             download_timeout_seconds=float(cfg.get("download_timeout", 120.0)),
@@ -1400,12 +1402,13 @@ class ProviderManager:
         creds: dict,
         provider_name: str,
     ) -> ProviderTestResponse:
-        if provider_name != "pexels":
+        provider_class = {"pexels": PexelsVideoProvider, "pixabay": PixabayVideoProvider}.get(provider_name)
+        if provider_class is None:
             return ProviderTestResponse(connected=False, message=f"不支持的在线素材 Provider: {provider_name}")
         api_key = str(creds.get("api_key") or "").strip()
         if not api_key:
-            return ProviderTestResponse(connected=False, message="未配置 Pexels API Key，请先填写密钥。")
-        provider = PexelsVideoProvider(
+            return ProviderTestResponse(connected=False, message=f"未配置 {provider_name.title()} API Key，请先填写密钥。")
+        provider = provider_class(
             api_key=api_key,
             timeout_seconds=float(cfg.get("timeout", 15.0)),
             locale=str(cfg.get("locale") or "en-US"),
@@ -1418,14 +1421,14 @@ class ProviderManager:
             latency_ms = round((time.perf_counter() - start_time) * 1000, 1)
             return ProviderTestResponse(
                 connected=True,
-                message=f"成功连接 Pexels 在线素材服务（耗时 {latency_ms}ms），返回 {len(results)} 条候选。",
+                message=f"成功连接 {provider_name.title()} 在线素材服务（耗时 {latency_ms}ms），返回 {len(results)} 条候选。",
                 latency_ms=latency_ms,
                 details={"results_count": len(results)},
             )
         except Exception as exc:
             return ProviderTestResponse(
                 connected=False,
-                message=f"Pexels 连接测试失败（{type(exc).__name__}），请检查 API Key 和网络。",
+                message=f"{provider_name.title()} 连接测试失败（{type(exc).__name__}），请检查 API Key 和网络。",
                 latency_ms=round((time.perf_counter() - start_time) * 1000, 1),
             )
 

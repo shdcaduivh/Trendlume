@@ -1,4 +1,5 @@
 from src.providers.materials.pexels import PexelsVideoProvider
+from src.providers.materials.pixabay import PixabayVideoProvider
 from src.providers.materials.protocol import MaterialCandidate, MaterialDownload, MaterialProvider
 
-__all__ = ["MaterialCandidate", "MaterialDownload", "MaterialProvider", "PexelsVideoProvider"]
+__all__ = ["MaterialCandidate", "MaterialDownload", "MaterialProvider", "PexelsVideoProvider", "PixabayVideoProvider"]

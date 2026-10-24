@@ -287,6 +287,9 @@ class PublishingService:
         if not sess:
             raise ValidationException(f"未找到扫码会话: {request.session_id}")
 
+        if sess.status == "completed" and sess.completed_account_id:
+            return await self.get_account(sess.completed_account_id)
+
         if sess.status != "success" or not sess.storage_state:
             raise ValidationException(f"扫码会话尚未完成登录 (当前状态: {sess.status})")
 
@@ -337,6 +340,8 @@ class PublishingService:
             )
             await self.session.commit()
 
+        sess.completed_account_id = acc.id
+        sess.status = "completed"
         return acc
 
     async def import_cookie(self, request: ManualCookieImportRequest) -> SocialAccountModel:

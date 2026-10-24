@@ -7,10 +7,10 @@ from src.core.exceptions import ProviderException, ValidationException
 from src.models.task import TaskModel
 from src.providers.llm.protocol import StructuredOutputException
 from src.schemas.generation import (
+    PlatformMetadata,
     ResearchResponse,
     ResearchSource,
     ScriptGenerateRequest,
-    PlatformMetadata,
     StructuredScript,
 )
 from src.services.generation_service import GenerationService
@@ -31,6 +31,33 @@ def test_template_media_uses_task_generation_settings():
 
     assert aspect_ratio == "1:1"
     assert (width, height) == (1024, 1024)
+
+
+def test_static_content_mode_promotes_incompatible_image_template_to_dynamic_video():
+    """Contradictory legacy settings must become a real dynamic production request."""
+    task = TaskModel(
+        id="task-static-template-media",
+        project_id="project-static-template-media",
+        title="静态模板纠偏",
+        generation_settings={
+            "template_id": "image_gallery_matted",
+            "content_mode": "static",
+        },
+    )
+    service = GenerationService.__new__(GenerationService)
+    service.production_settings = None
+
+    aspect_ratio, width, height = service._resolve_template_media(task, "9:16")
+
+    assert aspect_ratio == "9:16"
+    assert (width, height) == (1080, 1920)
+
+
+def test_ffmpeg_ass_filter_capability_detection():
+    from src.services.rendering_service import RenderingService
+
+    assert RenderingService._filters_include_ass_filter(" .. ass               V->V       Render ASS")
+    assert not RenderingService._filters_include_ass_filter(" .. drawtext          V->V       Draw text")
 
 
 def test_split_narration_script_modes():

@@ -207,14 +207,14 @@ const PRESET_OPTIONS: Record<string, PresetOption[]> = {
       name: "volcengine",
       display: "火山方舟 Seedream",
       defaultBaseUrl: "https://ark.cn-beijing.volces.com/api/v3",
-      defaultModel: "doubao-seedream-5-0-260128",
+      defaultModel: "doubao-seedream-5-0-flash-260915",
       keyUrl: "https://console.volcengine.com/ark",
       hint: "通过火山方舟 Seedream 生成分镜图片，模型和尺寸可按账号权限调整。",
       hasBaseUrl: true,
       hasModel: true,
       hasApiKey: true,
       baseUrlPlaceholder: "https://ark.cn-beijing.volces.com/api/v3",
-      modelPlaceholder: "doubao-seedream-5-0-260128",
+      modelPlaceholder: "doubao-seedream-5-0-flash-260915",
     },
     {
       type: "image",
@@ -382,6 +382,29 @@ const PRESET_OPTIONS: Record<string, PresetOption[]> = {
     },
   ],
   material: [
+    {
+      type: "material",
+      name: "pixabay",
+      display: "Pixabay 素材库视频",
+      keyUrl: "https://pixabay.com/api/docs/",
+      hint: "通过 Pixabay API 检索可用视频；搜索结果需保留来源署名，并遵守 24 小时缓存与非批量下载要求。",
+      hasBaseUrl: false,
+      hasModel: false,
+      hasApiKey: true,
+      customFields: [
+        {
+          key: "locale",
+          label: "搜索语言",
+          type: "select",
+          defaultValue: "zh",
+          options: [
+            { label: "中文 (zh)", value: "zh" },
+            { label: "English (en)", value: "en" },
+            { label: "日本語 (ja)", value: "ja" },
+          ],
+        },
+      ],
+    },
     {
       type: "material",
       name: "pexels",
@@ -2181,6 +2204,7 @@ function PublishingWorkspace() {
   const [qrCodeUrl, setQrCodeUrl] = React.useState<string | null>(null);
   const [qrError, setQrError] = React.useState<string | null>(null);
   const [qrAccountName, setQrAccountName] = React.useState("我的抖音号");
+  const finalizedQrSessionRef = React.useRef<string | null>(null);
 
   const [checkingAccountId, setCheckingAccountId] = React.useState<string | null>(null);
   const [accountToDelete, setAccountToDelete] = React.useState<{ id: string; name: string } | null>(null);
@@ -2215,9 +2239,14 @@ function PublishingWorkspace() {
       setQrSessionId(null);
       setQrStatus("idle");
       setQrCodeUrl(null);
+      setQrError(null);
+      finalizedQrSessionRef.current = null;
       toast("抖音创作者账号绑定成功！", "success");
     },
-    onError: (error: any) => toast(error?.message || "保存账号授权失败。", "error"),
+    onError: (error: any) => {
+      setQrError(error?.message || "保存账号授权失败。");
+      toast(error?.message || "保存账号授权失败。", "error");
+    },
   });
 
   const handleStartQR = async () => {
@@ -2225,7 +2254,11 @@ function PublishingWorkspace() {
       setShowQr(true);
       setQrStatus("initializing");
       setQrError(null);
-      const res = await api.startQRAuth("douyin", true);
+      finalizedQrSessionRef.current = null;
+      // Douyin frequently withholds the final creator-center login state from
+      // headless Chromium.  Use a visible local browser for the interactive
+      // authorization session; the QR image in this panel mirrors that session.
+      const res = await api.startQRAuth("douyin", false);
       setQrSessionId(res.session_id);
       setQrCodeUrl(res.qrcode_data_url || null);
       setQrStatus(res.status);
@@ -2245,7 +2278,13 @@ function PublishingWorkspace() {
         const res = await api.getQRAuthStatus(qrSessionId);
         setQrStatus(res.status);
         if (res.qrcode_data_url) setQrCodeUrl(res.qrcode_data_url);
-        if (res.is_logged_in || res.status === "success") clearInterval(interval);
+        if (res.is_logged_in || res.status === "success") {
+          clearInterval(interval);
+          if (finalizedQrSessionRef.current !== qrSessionId) {
+            finalizedQrSessionRef.current = qrSessionId;
+            completeQRMutation.mutate({ session_id: qrSessionId, account_name: qrAccountName });
+          }
+        }
       } catch (e: any) {
         setQrStatus("error");
         setQrError(e.message || "登录状态轮询异常");
@@ -2254,7 +2293,7 @@ function PublishingWorkspace() {
     }, 2000);
 
     return () => clearInterval(interval);
-  }, [qrSessionId, showQr, qrStatus]);
+  }, [completeQRMutation, qrAccountName, qrSessionId, qrStatus, showQr]);
 
   const handleCheckAccount = async (accountId: string) => {
     setCheckingAccountId(accountId);
@@ -2327,7 +2366,7 @@ function PublishingWorkspace() {
             <div className="flex flex-col items-center gap-3 rounded-xl border border-border/70 bg-card/40 backdrop-blur-sm p-4 text-center">
               <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                 <Smartphone className="h-4 w-4 text-primary" />
-                <span>请使用创作者手机客户端扫描下方二维码并在手机端确认授权</span>
+                <span>已打开本机浏览器授权会话；请扫码并在手机端确认，页面会自动保存账号</span>
               </div>
 
               {qrStatus === "initializing" && (
@@ -2362,20 +2401,18 @@ function PublishingWorkspace() {
               {qrStatus === "success" && (
                 <div className="flex flex-col items-center gap-2 py-2 text-success">
                   <CheckCircle2 className="h-6 w-6" />
-                  <span className="font-medium">扫码成功，会话凭证已就绪</span>
-                  <Button
-                    size="sm"
-                    disabled={completeQRMutation.isPending}
-                    onClick={() => {
-                      if (qrSessionId) {
-                        completeQRMutation.mutate({ session_id: qrSessionId, account_name: qrAccountName });
-                      }
-                    }}
-                    className="gap-1.5"
-                  >
-                    {completeQRMutation.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}
-                    <span>确认保存授权</span>
-                  </Button>
+                  <span className="font-medium">扫码成功，正在自动保存授权…</span>
+                  {completeQRMutation.isPending && <Loader2 className="h-4 w-4 animate-spin" />}
+                  {qrError && qrSessionId && !completeQRMutation.isPending && (
+                    <Button
+                      size="sm"
+                      onClick={() => completeQRMutation.mutate({ session_id: qrSessionId, account_name: qrAccountName })}
+                      className="gap-1.5"
+                    >
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      <span>重新保存授权</span>
+                    </Button>
+                  )}
                 </div>
               )}
 

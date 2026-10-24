@@ -2,6 +2,14 @@
 from src.core.database import Base
 from src.models.asset import AssetModel
 from src.models.drama import DramaCharacterModel, DramaLocationModel, DramaPropModel
+from src.models.drama_asset_candidate import DramaAssetCandidateModel
+from src.models.drama_season import (
+    DramaContinuityExceptionModel,
+    DramaSeasonEpisodeModel,
+    DramaSeasonEpisodeRevisionModel,
+    DramaSeasonPlanModel,
+    DramaSeasonScriptRunModel,
+)
 from src.models.product import ProductAssetModel, ProductModel
 from src.models.production_context import ProductionContextSnapshotModel
 from src.models.project import ProjectAssetBindingModel, ProjectModel

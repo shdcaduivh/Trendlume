@@ -6,6 +6,18 @@ import {
   DramaCharacter,
   DramaLocation,
   DramaProp,
+  DramaResourceDraft,
+  DramaResourceBulkApprovalResult,
+  DramaReferenceImageGenerationResult,
+  DramaSeasonPlan,
+  DramaSeasonPlanAction,
+  DramaSeasonEpisode,
+  DramaAssetCandidate,
+  DramaEpisodeImpact,
+  DramaEpisodeRevision,
+  DramaContinuityException,
+  DramaSeasonQualityReport,
+  DramaSeasonScriptRun,
   ProjectDetail,
   ProjectTemplate,
   ProjectTemplateUpdate,
@@ -33,6 +45,9 @@ import {
   VerificationRequestItem,
   VoiceInfo,
   WorkflowJob,
+  LogPage,
+  ModelCallLog,
+  WorkflowStepLog,
   QRStartResponse,
   QRStatusResponse,
   TrendFeedResponse,
@@ -97,6 +112,26 @@ async function request<T>(
 export const api = {
   workflowArtifactUrl: (jobId: string, artifactId: string) =>
     `${BASE_URL}/artifacts/${encodeURIComponent(artifactId)}/download?job_id=${encodeURIComponent(jobId)}`,
+
+  listModelCallLogs: (filters: { status?: string; provider?: string; taskId?: string; limit?: number; offset?: number } = {}) => {
+    const query = new URLSearchParams();
+    if (filters.status && filters.status !== "all") query.set("status", filters.status);
+    if (filters.provider) query.set("provider", filters.provider);
+    if (filters.taskId) query.set("task_id", filters.taskId);
+    query.set("limit", String(filters.limit || 50));
+    query.set("offset", String(filters.offset || 0));
+    return request<LogPage<ModelCallLog>>(`/observability/model-calls?${query}`);
+  },
+
+  listWorkflowStepLogs: (filters: { status?: string; jobId?: string; taskId?: string; limit?: number; offset?: number } = {}) => {
+    const query = new URLSearchParams();
+    if (filters.status && filters.status !== "all") query.set("status", filters.status);
+    if (filters.jobId) query.set("job_id", filters.jobId);
+    if (filters.taskId) query.set("task_id", filters.taskId);
+    query.set("limit", String(filters.limit || 50));
+    query.set("offset", String(filters.offset || 0));
+    return request<LogPage<WorkflowStepLog>>(`/observability/workflow-steps?${query}`);
+  },
 
   // Projects
   listProjects: (limit = 50, offset = 0) =>
@@ -258,6 +293,19 @@ export const api = {
       `/projects/${projectId}/characters/${resourceId}/approve`,
       { method: "POST" },
     ),
+  approveAllDramaResources: (projectId: string) =>
+    request<DramaResourceBulkApprovalResult>(
+      `/projects/${projectId}/resources/approve-all`,
+      { method: "POST" },
+    ),
+  generateDramaReferenceImages: (projectId: string, resourceIds: string[]) =>
+    request<DramaReferenceImageGenerationResult[]>(
+      `/projects/${projectId}/resources/generate-reference-images`,
+      {
+        method: "POST",
+        body: JSON.stringify({ resource_ids: resourceIds }),
+      },
+    ),
   deleteDramaCharacter: (projectId: string, resourceId: string) =>
     request<boolean>(`/projects/${projectId}/characters/${resourceId}`, {
       method: "DELETE",
@@ -313,6 +361,81 @@ export const api = {
     request<boolean>(`/projects/${projectId}/props/${resourceId}`, {
       method: "DELETE",
     }),
+
+  getDramaSeasonPlan: (projectId: string) =>
+    request<DramaSeasonPlan | null>(`/projects/${projectId}/season-plans`),
+  createDramaSeasonPlan: (
+    projectId: string,
+    data: {
+      premise: string;
+      genre?: string;
+      episode_count: number;
+      episode_duration_seconds?: number;
+    },
+  ) =>
+    request<DramaSeasonPlan>(`/projects/${projectId}/season-plans`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  generateDramaPremiseDraft: (
+    projectId: string,
+    data: { topic?: string; genre?: string; episode_count: number; episode_duration_seconds: number },
+  ) => request<{ premise: string }>(`/projects/${projectId}/season-plans/premise-drafts`, {
+    method: "POST",
+    body: JSON.stringify(data),
+  }),
+  controlDramaSeasonPlan: (
+    projectId: string,
+    planId: string,
+    data: { action: DramaSeasonPlanAction; expected_revision: number; reason?: string },
+  ) =>
+    request<DramaSeasonPlan>(`/projects/${projectId}/season-plans/${planId}/actions`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  generateDramaSeasonScript: (projectId: string, planId: string) =>
+    request<DramaSeasonScriptRun>(`/projects/${projectId}/season-plans/${planId}/script-generations`, {
+      method: "POST",
+    }),
+  runDramaSeasonAutomation: (projectId: string, planId: string) =>
+    request<DramaSeasonPlan>(`/projects/${projectId}/season-plans/${planId}/automation-runs`, {
+      method: "POST",
+    }),
+  updateDramaSeasonEpisode: (
+    projectId: string,
+    planId: string,
+    episodeId: string,
+    data: { title?: string; script_text?: string; opening_continuity?: string; expected_revision: number },
+  ) => request<DramaSeasonEpisode>(`/projects/${projectId}/season-plans/${planId}/episodes/${episodeId}`, {
+    method: "PATCH",
+    body: JSON.stringify(data),
+  }),
+  approveDramaSeasonEpisode: (projectId: string, planId: string, episodeId: string) =>
+    request<DramaSeasonEpisode>(`/projects/${projectId}/season-plans/${planId}/episodes/${episodeId}/approve`, {
+      method: "POST",
+    }),
+  approveAllDramaSeasonEpisodes: (projectId: string, planId: string) =>
+    request<DramaSeasonPlan>(`/projects/${projectId}/season-plans/${planId}/episodes/approve-all`, {
+      method: "POST",
+    }),
+  extractDramaSeasonAssets: (projectId: string, planId: string) => request<DramaAssetCandidate[]>(`/projects/${projectId}/season-plans/${planId}/asset-extractions`, { method: "POST" }),
+  generateDramaResourceDraft: (
+    projectId: string,
+    data: { kind: "character" | "location" | "prop"; name: string; existing_description?: string },
+  ) => request<DramaResourceDraft>(`/projects/${projectId}/resource-drafts`, { method: "POST", body: JSON.stringify(data) }),
+  listDramaAssetCandidates: (projectId: string, planId: string) => request<DramaAssetCandidate[]>(`/projects/${projectId}/season-plans/${planId}/asset-candidates`),
+  saveDramaAssetCandidate: (projectId: string, planId: string, candidateId: string) => request<DramaAssetCandidate>(`/projects/${projectId}/season-plans/${planId}/asset-candidates/${candidateId}/save`, { method: "POST" }),
+  createDramaSeasonProductionTasks: (projectId: string, planId: string) => request<Task[]>(`/projects/${projectId}/season-plans/${planId}/production-tasks`, { method: "POST" }),
+  startDramaSeasonProductionJobs: (projectId: string, planId: string) => request<WorkflowJob[]>(`/projects/${projectId}/season-plans/${planId}/production-jobs`, { method: "POST" }),
+  startDramaEpisodeProductionJob: (projectId: string, planId: string, episodeId: string, restart = false) =>
+    request<WorkflowJob>(`/projects/${projectId}/season-plans/${planId}/episodes/${episodeId}/production-job${restart ? "?restart=true" : ""}`, { method: "POST" }),
+  getDramaEpisodeImpact: (projectId: string, planId: string, episodeId: string) => request<DramaEpisodeImpact>(`/projects/${projectId}/season-plans/${planId}/episodes/${episodeId}/impact`),
+  getDramaSeasonQualityReport: (projectId: string, planId: string) => request<DramaSeasonQualityReport>(`/projects/${projectId}/season-plans/${planId}/quality-report`),
+  listDramaContinuityExceptions: (projectId: string, planId: string) => request<DramaContinuityException[]>(`/projects/${projectId}/season-plans/${planId}/continuity-exceptions`),
+  createDramaContinuityException: (projectId: string, planId: string, data: { issue_key: string; reason: string; episode_numbers: number[] }) => request<DramaContinuityException>(`/projects/${projectId}/season-plans/${planId}/continuity-exceptions`, { method: "POST", body: JSON.stringify(data) }),
+  listDramaEpisodeRevisions: (projectId: string, planId: string, episodeId: string) => request<DramaEpisodeRevision[]>(`/projects/${projectId}/season-plans/${planId}/episodes/${episodeId}/revisions`),
+  restoreDramaEpisodeRevision: (projectId: string, planId: string, episodeId: string, revisionId: string) => request<DramaSeasonEpisode>(`/projects/${projectId}/season-plans/${planId}/episodes/${episodeId}/restore/${revisionId}`, { method: "POST" }),
+  regenerateDramaEpisode: (projectId: string, planId: string, episodeId: string, expectedRevision: number, scope: "current" | "affected" = "current") => request<DramaSeasonEpisode>(`/projects/${projectId}/season-plans/${planId}/episodes/${episodeId}/regenerate`, { method: "POST", body: JSON.stringify({ scope, expected_revision: expectedRevision }) }),
 
   getProjectBgm: (projectId: string) =>
     request<Array<{ asset: Asset }>>(

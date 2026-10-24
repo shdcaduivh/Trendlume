@@ -20,7 +20,7 @@ from src.models.project import ProjectAssetBindingModel, ProjectModel
 from src.models.scene import SceneModel
 from src.models.task import TaskModel
 from src.providers.materials import MaterialCandidate, MaterialProvider
-from src.providers.materials._http import safe_pexels_page_url
+from src.providers.materials._http import safe_material_page_url
 from src.services.asset_service import AssetService
 from src.services.media_probe import media_probe_service
 from src.services.provider_manager import ProviderManager
@@ -232,9 +232,9 @@ class MaterialService:
             "provider": candidate.provider,
             "external_id": candidate.external_id,
             "title": candidate.title,
-            "source_page_url": safe_pexels_page_url(candidate.source_page_url),
+            "source_page_url": safe_material_page_url(candidate.provider, candidate.source_page_url),
             "author": candidate.author,
-            "author_url": safe_pexels_page_url(candidate.author_url, author=True),
+            "author_url": safe_material_page_url(candidate.provider, candidate.author_url, author=True),
             "duration_seconds": candidate.duration_seconds,
             "width": candidate.width,
             "height": candidate.height,
@@ -305,9 +305,9 @@ class MaterialService:
             provider=str(item["provider"]),
             external_id=str(item["external_id"]),
             title=str(item.get("title") or ""),
-            source_page_url=safe_pexels_page_url(item.get("source_page_url")),
+            source_page_url=safe_material_page_url(item.get("provider"), item.get("source_page_url")),
             author=str(item.get("author") or "").strip() or None,
-            author_url=safe_pexels_page_url(item.get("author_url"), author=True),
+            author_url=safe_material_page_url(item.get("provider"), item.get("author_url"), author=True),
             duration_seconds=item.get("duration_seconds"),
             width=item.get("width"),
             height=item.get("height"),
@@ -400,8 +400,8 @@ class MaterialService:
             raise ValidationException("在线素材候选缓存格式无效，请重新搜索。")
         return {
             **item,
-            "source_page_url": safe_pexels_page_url(item.get("source_page_url")),
-            "author_url": safe_pexels_page_url(item.get("author_url"), author=True),
+            "source_page_url": safe_material_page_url(item.get("provider"), item.get("source_page_url")),
+            "author_url": safe_material_page_url(item.get("provider"), item.get("author_url"), author=True),
         }
 
     async def _validate_binding(self, project_id: str, request: MaterialImportRequest, asset_id: str) -> None:
@@ -503,8 +503,8 @@ class MaterialService:
                 request.task_id, request.scene_id, existing.id
             ):
                 raise ValidationException("任务内不能重复使用同一份在线素材，请重新获取。")
-            source_page_url = safe_pexels_page_url(candidate.get("source_page_url"))
-            author_url = safe_pexels_page_url(candidate.get("author_url"), author=True)
+            source_page_url = safe_material_page_url(provider.name, candidate.get("source_page_url"))
+            author_url = safe_material_page_url(provider.name, candidate.get("author_url"), author=True)
             metadata = {
                 "source_kind": "online_asset",
                 "provider": provider.name,
@@ -520,7 +520,7 @@ class MaterialService:
                 "ffprobe_width": probe.width,
                 "ffprobe_height": probe.height,
                 "attribution_url": source_page_url,
-                "license_url": "https://www.pexels.com/license/",
+                "license_url": "https://pixabay.com/service/license/" if provider.name == "pixabay" else "https://www.pexels.com/license/",
             }
             reused = existing is not None
             if existing is not None:

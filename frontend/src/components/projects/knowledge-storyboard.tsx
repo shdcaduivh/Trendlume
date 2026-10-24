@@ -1048,8 +1048,12 @@ export function KnowledgeStoryboard({
               const assetStage = sceneStages.find((s) => s.step_key === "assets");
               const compStage = sceneStages.find((s) => s.step_key === "composition");
 
-              const isVoiceActionRunning = sceneAction?.sceneId === sceneId && sceneAction.kind === "voice";
-              const isVisualActionRunning = sceneAction?.sceneId === sceneId && sceneAction.kind === "visual";
+              const isVoiceActionRunning = Boolean(sceneId)
+                && sceneAction?.sceneId === sceneId
+                && sceneAction?.kind === "voice";
+              const isVisualActionRunning = Boolean(sceneId)
+                && sceneAction?.sceneId === sceneId
+                && sceneAction?.kind === "visual";
 
               const isVoiceGenerating = isVoiceActionRunning || (hasActiveJob && voiceStage?.status === "running");
               const isAssetGenerating = isVisualActionRunning || (hasActiveJob && assetStage?.status === "running");

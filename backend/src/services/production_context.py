@@ -8,6 +8,7 @@ from sqlalchemy import func, inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.exceptions import ValidationException
+from src.domain.content_modes import resolve_content_mode
 from src.domain.production_recipes import (
     compile_production_plan,
     media_strategy_for_content_mode,
@@ -19,6 +20,7 @@ from src.models.drama import DramaCharacterModel, DramaLocationModel, DramaPropM
 from src.models.product import ProductAssetModel, ProductModel
 from src.models.production_context import ProductionContextSnapshotModel
 from src.models.project import ProjectAssetBindingModel, ProjectModel
+from src.models.scene import SceneModel
 from src.models.task import TaskModel
 from src.models.task_detail import (
     DramaTaskDialogueLineModel,
@@ -26,6 +28,7 @@ from src.models.task_detail import (
     DramaTaskShotModel,
 )
 from src.services.provider_manager import ProviderManager
+from src.services.template_catalog import template_catalog
 
 
 def _stable(value: Any) -> Any:
@@ -41,6 +44,46 @@ class ProductionContextCompiler:
 
     def __init__(self, session: AsyncSession):
         self.session = session
+
+    @staticmethod
+    def effective_generation_settings(
+        project: ProjectModel, task: TaskModel
+    ) -> dict[str, Any]:
+        """Freeze the project template into a task's execution settings.
+
+        Tasks deliberately store only their explicit overrides.  A production
+        snapshot must therefore materialize the project template before the
+        durable pipeline runs; otherwise an empty task configuration falls
+        back to the global image-gallery default.
+        """
+        template = project.template
+        inherited: dict[str, Any] = {}
+        if template is not None:
+            inherited = {
+                "template_id": template.template_id,
+                "template_version": template.template_version,
+                "template_params": dict(template.params or {}),
+                "custom_css": template.custom_css,
+                "style_preset": template.style_preset,
+            }
+        settings = {**inherited, **dict(task.generation_settings or {})}
+        requested_template_id = settings.get("template_id") or "image_gallery_matted"
+        requested_template = template_catalog.get(requested_template_id)
+        content_mode = resolve_content_mode(
+            settings.get("content_mode"),
+            template_type=(requested_template or {}).get("template_type"),
+        )
+        resolved_template_id, content_mode = template_catalog.resolve_execution_template(
+            requested_template_id,
+            content_mode=content_mode,
+            aspect_ratio=project.aspect_ratio or "9:16",
+        )
+        resolved_template = template_catalog.get(resolved_template_id)
+        settings["content_mode"] = content_mode
+        settings["template_id"] = resolved_template_id
+        if resolved_template:
+            settings["template_version"] = resolved_template["version"]
+        return settings
 
     async def readiness(self, task_id: str) -> dict[str, Any]:
         task = await self.session.get(TaskModel, task_id)
@@ -71,7 +114,8 @@ class ProductionContextCompiler:
             "项目模板已配置。" if has_template else "请先配置项目模板。",
         )
         detail = self._detail(project, task)
-        recipe = resolve_recipe(project.mode, (task.generation_settings or {}).get("recipe_id"))
+        generation_settings = self.effective_generation_settings(project, task)
+        recipe = resolve_recipe(project.mode, generation_settings.get("recipe_id"))
         add(
             "recipe",
             "生产方案",
@@ -167,6 +211,58 @@ class ProductionContextCompiler:
                 if not unapproved
                 else "请审批：" + "、".join(unapproved),
             )
+            approved_scenes = list((await self.session.scalars(
+                select(DramaTaskSceneModel).where(
+                    DramaTaskSceneModel.task_id == task.id,
+                    DramaTaskSceneModel.approval_status == "approved",
+                )
+            )).all())
+            approved_scene_ids = [item.id for item in approved_scenes]
+            approved_shots = list((await self.session.scalars(
+                select(DramaTaskShotModel).where(
+                    DramaTaskShotModel.scene_id.in_(approved_scene_ids),
+                    DramaTaskShotModel.approval_status == "approved",
+                )
+            )).all()) if approved_scene_ids else []
+            dialogue_lines = list((await self.session.scalars(
+                select(DramaTaskDialogueLineModel).where(
+                    DramaTaskDialogueLineModel.shot_id.in_([item.id for item in approved_shots])
+                )
+            )).all()) if approved_shots else []
+            character_by_id = {
+                item.id: item for item in groups if isinstance(item, DramaCharacterModel)
+            }
+            missing_voice = sorted({
+                line.speaker_name or "未命名角色"
+                for line in dialogue_lines
+                if not line.character_id
+                or not character_by_id.get(line.character_id)
+                or not character_by_id[line.character_id].voice_id
+            })
+            add(
+                "drama_dialogue",
+                "角色对白",
+                bool(dialogue_lines),
+                f"已生成 {len(dialogue_lines)} 条角色对白，将按角色分别配音。"
+                if dialogue_lines
+                else "未识别到角色对白；请补充角色台词后再生产，避免退回单一旁白。",
+            )
+            add(
+                "drama_character_voices",
+                "角色独立音色",
+                bool(dialogue_lines) and not missing_voice,
+                "每条角色台词均已关联人物音色。"
+                if not missing_voice
+                else "请为以下角色绑定人物与音色：" + "、".join(missing_voice),
+            )
+            add(
+                "drama_audio_boundary",
+                "音画时间线",
+                bool(dialogue_lines) and not missing_voice,
+                "角色、台词、镜头和时长将冻结进生产快照；配音按角色独立生成。"
+                if not missing_voice
+                else "角色配音资料未完整，不能开始生产。",
+            )
             if recipe.recipe_id == "drama_reference_i2v":
                 missing_references = [
                     item.name for item in groups if not self._drama_reference_asset_ids(item)
@@ -179,19 +275,6 @@ class ProductionContextCompiler:
                     if not missing_references
                     else "请为以下资源绑定参考素材：" + "、".join(missing_references),
                 )
-                approved_scenes = list((await self.session.scalars(
-                    select(DramaTaskSceneModel).where(
-                        DramaTaskSceneModel.task_id == task.id,
-                        DramaTaskSceneModel.approval_status == "approved",
-                    )
-                )).all())
-                approved_scene_ids = [item.id for item in approved_scenes]
-                approved_shots = list((await self.session.scalars(
-                    select(DramaTaskShotModel).where(
-                        DramaTaskShotModel.scene_id.in_(approved_scene_ids),
-                        DramaTaskShotModel.approval_status == "approved",
-                    )
-                )).all()) if approved_scene_ids else []
                 add(
                     "drama_approved_shots",
                     "已审批逐镜",
@@ -200,19 +283,13 @@ class ProductionContextCompiler:
                     if approved_shots
                     else "请先完成剧本、Scene 和 Shot 审核；关键帧不会作为最终镜头。",
                 )
-                add(
-                    "drama_audio_boundary",
-                    "音画时间线",
-                    True,
-                    "speaker、shot 和时长会进入快照；当前执行器按 Shot 混合台词配音，逐角色独立声轨与原声审计尚未实现。",
-                )
         providers = await ProviderManager(self.session).capture_snapshot(
-            search_provider_id=(task.generation_settings or {}).get("search_provider_id"),
-            material_provider_id=(task.generation_settings or {}).get("material_provider_id"),
+            search_provider_id=generation_settings.get("search_provider_id"),
+            material_provider_id=generation_settings.get("material_provider_id"),
         )
         required_capabilities = set(recipe.required_capabilities)
         requested_strategy = media_strategy_for_content_mode(
-            (task.generation_settings or {}).get("content_mode")
+            generation_settings.get("content_mode")
         )
         if requested_strategy is not None and requested_strategy.value != "online_asset":
             # Recipe-level mixed-media requirements must not override the
@@ -255,6 +332,7 @@ class ProductionContextCompiler:
             raise ValidationException("任务所属项目不存在。")
 
         detail = self._detail(project, task)
+        generation_settings = self.effective_generation_settings(project, task)
         asset_rows = (
             await self.session.execute(
                 select(ProjectAssetBindingModel, AssetModel)
@@ -372,7 +450,13 @@ class ProductionContextCompiler:
                 "shots": [self._columns(item) for item in drama_shots],
                 "dialogue": [self._columns(item) for item in drama_dialogue],
             }
-            planning_units = [self._drama_shot_unit(item) for item in drama_shots]
+            planning_units = list(
+                (await self.session.scalars(
+                    select(SceneModel)
+                    .where(SceneModel.task_id == task.id)
+                    .order_by(SceneModel.sequence_index)
+                )).all()
+            )
             reference_asset_ids = sorted({
                 asset_id
                 for item in [*characters, *locations, *props]
@@ -386,7 +470,7 @@ class ProductionContextCompiler:
 
         production_plan = compile_production_plan(
             project.mode,
-            task.generation_settings or {},
+            generation_settings,
             planning_units,
             default_reference_asset_ids=reference_asset_ids,
         )
@@ -422,7 +506,7 @@ class ProductionContextCompiler:
                     "title": task.title,
                     "description": task.description,
                     "editorial_status": task.editorial_status,
-                    "generation_settings": task.generation_settings,
+                    "generation_settings": generation_settings,
                     "publishing_settings": task.publishing_settings,
                     "detail": self._columns(detail),
                 },

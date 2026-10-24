@@ -3,10 +3,12 @@
 Revision ID: 001
 Revises: None
 """
+
 from __future__ import annotations
 
-from alembic import op
 import sqlalchemy as sa
+
+from alembic import op
 
 revision = "001"
 down_revision = None
@@ -20,7 +22,22 @@ def _schema_tables():
     # CREATE INDEX statement per object; it never calls metadata.create_all.
     import src.models  # noqa: F401
     from src.core.database import Base
-    return Base.metadata.sorted_tables
+
+    # Revision 001 is a historical baseline.  Newer tables must be created by
+    # their own migration rather than leaking into a fresh 001 installation.
+    return [
+        table
+        for table in Base.metadata.sorted_tables
+        if table.name
+        not in {
+            "drama_season_plans",
+            "drama_season_episodes",
+            "drama_season_script_runs",
+            "drama_asset_candidates",
+            "drama_season_episode_revisions",
+            "drama_continuity_exceptions",
+        }
+    ]
 
 
 def upgrade() -> None:

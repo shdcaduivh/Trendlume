@@ -346,6 +346,19 @@ class DurableProductionPipeline(BaseProductionPipeline):
             payload.get('content_mode'),
             template_type=(template_item or {}).get('template_type'),
         )
+        compatible_template_id, mode = template_catalog.resolve_execution_template(
+            template_id,
+            content_mode=mode,
+            aspect_ratio=str(getattr(project, 'aspect_ratio', None) or '9:16'),
+        )
+        promoted_to_dynamic_video = (
+            payload.get('content_mode') == 'static' and mode == 'generated_video'
+        )
+        if compatible_template_id != template_id:
+            template_id = compatible_template_id
+            template_item = template_catalog.get(template_id)
+            payload['template_id'] = template_id
+            payload['template_version'] = (template_item or {}).get('version')
         if payload.get('content_mode') != mode:
             payload['content_mode'] = mode
         payload, single, mode_prepared = await self.prepare_mode_pipeline(
@@ -362,8 +375,12 @@ class DurableProductionPipeline(BaseProductionPipeline):
             drama_profile = snapshot.context_payload.get('project_profile') or {}
             shots = list(drama_profile.get('shots') or [])
             dialogue = list(drama_profile.get('dialogue') or [])
-            existing = {
-                scene.id: scene for scene in await SceneRepository(self.db).list_by_task_id(task_id)
+            existing_scenes = await SceneRepository(self.db).list_by_task_id(task_id)
+            existing = {scene.id: scene for scene in existing_scenes}
+            existing_by_shot = {
+                str((scene.production_metadata or {}).get('drama_shot_id')): scene
+                for scene in existing_scenes
+                if (scene.production_metadata or {}).get('drama_shot_id')
             }
             for index, shot in enumerate(shots):
                 shot_id = str(shot['id'])
@@ -388,9 +405,17 @@ class DurableProductionPipeline(BaseProductionPipeline):
                         'dialogue': lines,
                     },
                 }
-                if shot_id in existing:
+                projected = existing.get(shot_id) or existing_by_shot.get(shot_id)
+                if projected is not None:
                     for key, value in values.items():
-                        setattr(existing[shot_id], key, value)
+                        # The production projection may have enriched the visual
+                        # prompt with approved character/location/prop rules.
+                        # Do not discard that continuity context at runtime.
+                        if key == 'visual_prompt' and projected.visual_prompt:
+                            continue
+                        if key == 'production_metadata':
+                            value = {**(projected.production_metadata or {}), **value}
+                        setattr(projected, key, value)
                 else:
                     self.db.add(SceneModel(
                         id=shot_id,
@@ -403,6 +428,20 @@ class DurableProductionPipeline(BaseProductionPipeline):
             await self.save()
         task = await TaskRepository(self.db).get_by_id(task_id)
         scenes = await SceneRepository(self.db).list_by_task_id(task.id)
+        if snapshot.mode == ProductionMode.DRAMA.value:
+            # A legacy runner may have materialized a second Scene using the
+            # Drama Shot ID. Prefer the canonical execution projection so it
+            # cannot render the same shot twice on a later run.
+            canonical_shots = {
+                str((scene.production_metadata or {}).get('drama_shot_id'))
+                for scene in scenes
+                if (scene.production_metadata or {}).get('execution_projection') == 'drama_shot'
+            }
+            scenes = [
+                scene for scene in scenes
+                if scene.id not in canonical_shots
+                or (scene.production_metadata or {}).get('execution_projection') == 'drama_shot'
+            ]
         prior_script = await self.db.scalar(select(WorkflowStepRunModel).where(WorkflowStepRunModel.task_id == task.id, WorkflowStepRunModel.step_key == 'script').limit(1))
         has_storyboard = bool(scenes)
         manual_marker = bool(payload.get('manual_storyboard_version'))
@@ -723,12 +762,22 @@ class DurableProductionPipeline(BaseProductionPipeline):
                     raise ValidationException(
                         '商业商品镜头缺少可用的真实商品素材，请先上传或下载商品素材；不会自动重绘商品主体。'
                     )
-                elif render_only and single != 'assets':
+                elif render_only and single != 'assets' and not promoted_to_dynamic_video:
                     try:
                         adopted, _ = await self.asset(existing_id)
                     except Exception:
                         if user_media or render_only:
                             raise
+                # A drama I2V scene can intentionally start from a generated
+                # or uploaded image.  That image is a first-frame constraint,
+                # never the final visual artifact: keep it bound to the scene
+                # and continue into the video Provider below.
+                if (
+                    adopted is not None
+                    and scene_mode == 'generated_video'
+                    and not str(adopted.mime_type or '').startswith('video/')
+                ):
+                    adopted = None
                 if adopted is not None:
                     asset = adopted
                     source = (
@@ -842,13 +891,24 @@ class DurableProductionPipeline(BaseProductionPipeline):
                 elif render_only and single != 'voice':
                     raise ValidationException('配音缺失，请先生成配音再重新渲染。')
                 else:
-                    await gen.generate_scene_audio(current_scene.id, voice_id=self.params.get('voice_id'), speed=self.params.get('speed'))
+                    dialogue = list((current_scene.production_metadata or {}).get('dialogue') or [])
+                    if snapshot.mode == ProductionMode.DRAMA.value and dialogue:
+                        profile = snapshot.context_payload.get('project_profile') or {}
+                        await gen.generate_drama_scene_audio(
+                            current_scene.id,
+                            dialogue,
+                            list(profile.get('characters') or []),
+                        )
+                    else:
+                        await gen.generate_scene_audio(current_scene.id, voice_id=self.params.get('voice_id'), speed=self.params.get('speed'))
                     await self.save()
                     asset, _ = await self.asset(current_scene.audio_asset_id)
                     source = 'generated'
                 return [ArtifactSpec(self.storage.get_path(asset.file_path), 'voice', asset.id, source)], {'asset_id': asset.id}, None, False
             _, voices[scene_id] = await self.stage('voice', {'text': scene.narration_text, 'voice_id': self.params.get('voice_id') or payload.get('voice_id'),
                 'speed': self.params.get('speed') or payload.get('speed', 1), 'provider': provider_inputs.get('tts'),
+                'dialogue': (scene.production_metadata or {}).get('dialogue') if snapshot.mode == ProductionMode.DRAMA.value else None,
+                'character_voice_profiles': (snapshot.context_payload.get('project_profile') or {}).get('characters') if snapshot.mode == ProductionMode.DRAMA.value else None,
                 'user_audio_sha256': audio_digest, 'silent_duration': scene.duration_seconds if not scene.narration_text.strip() else None}, voice_action, scene_id, force=single == 'voice')
             scene = await SceneRepository(self.db).get_by_id(scene_id)
             await self.bind(scene, 'audio_asset_id', voices[scene_id])
@@ -867,8 +927,22 @@ class DurableProductionPipeline(BaseProductionPipeline):
         timeline, offset = [], 0.0
         for scene in scenes:
             duration = float(scene.duration_seconds)
-            timeline.append({'scene_id': scene.id, 'text': scene.narration_text, 'start': offset, 'end': offset + duration,
-                'duration_source': 'audio_probe' if voices[scene.id] else 'scene_duration'})
+            dialogue_timeline = (scene.layout_params or {}).get('dialogue_timeline') or []
+            if dialogue_timeline:
+                for line in dialogue_timeline:
+                    timeline.append({
+                        'scene_id': scene.id,
+                        'dialogue_line_id': line.get('dialogue_line_id'),
+                        'character_id': line.get('character_id'),
+                        'speaker_name': line.get('speaker_name'),
+                        'text': line.get('text') or '',
+                        'start': offset + float(line.get('start') or 0),
+                        'end': offset + float(line.get('end') or 0),
+                        'duration_source': 'character_tts_probe',
+                    })
+            else:
+                timeline.append({'scene_id': scene.id, 'text': scene.narration_text, 'start': offset, 'end': offset + duration,
+                    'duration_source': 'audio_probe' if voices[scene.id] else 'scene_duration'})
             offset += duration
         async def subtitles_action(run):
             srt, ass = subtitle_documents(timeline)

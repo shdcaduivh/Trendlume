@@ -20,6 +20,7 @@ class StockVideoProvider:
     api_host = "api.pexels.com"
     api_hosts = frozenset({"api.pexels.com"})
     download_hosts = frozenset({"videos.pexels.com", "player.vimeo.com"})
+    service_label = "在线素材"
 
     def __init__(
         self,
@@ -39,7 +40,7 @@ class StockVideoProvider:
 
     def require_key(self) -> str:
         if not self.api_key:
-            raise ProviderException(self.name, "Pexels API Key 未配置。")
+            raise ProviderException(self.name, f"{self.service_label} API Key 未配置。")
         return self.api_key
 
     @property
@@ -65,7 +66,7 @@ class StockVideoProvider:
                 response.raise_for_status()
                 payload = response.json()
         except httpx.HTTPStatusError as exc:
-            raise ProviderException(self.name, f"Pexels 返回 HTTP {exc.response.status_code}。") from exc
+            raise ProviderException(self.name, f"{self.service_label} 返回 HTTP {exc.response.status_code}。") from exc
         except (httpx.HTTPError, ValueError) as exc:
             raise ProviderException(self.name, f"在线素材请求失败（{type(exc).__name__}）。") from exc
         if not isinstance(payload, dict):
@@ -99,7 +100,7 @@ class StockVideoProvider:
             or parsed.username
             or parsed.password
         ):
-            raise ProviderException(self.name, "Pexels API 地址不在 Provider 允许的域名范围内。")
+            raise ProviderException(self.name, f"{self.service_label} API 地址不在 Provider 允许的域名范围内。")
         self._validate_port(parsed)
         self._reject_non_public_ip(host)
         return url
@@ -313,3 +314,38 @@ def safe_pexels_page_url(value: object, *, author: bool = False) -> str | None:
     if author:
         return raw if path.startswith("/@") and len(path) > 2 else None
     return raw if path.startswith("/video/") and len(path) > 7 else None
+
+
+def safe_pixabay_page_url(value: object, *, author: bool = False) -> str | None:
+    """Keep only public HTTPS links to official Pixabay attribution pages."""
+    raw = str(value or "").strip()
+    if not raw:
+        return None
+    parsed = urlsplit(raw)
+    host = (parsed.hostname or "").lower().rstrip(".")
+    try:
+        port = parsed.port
+    except ValueError:
+        return None
+    if (
+        parsed.scheme.lower() != "https"
+        or host not in {"www.pixabay.com", "pixabay.com"}
+        or port not in (None, 443)
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+    ):
+        return None
+    path = parsed.path.rstrip("/")
+    if author:
+        return raw if path.startswith("/users/") and len(path) > 7 else None
+    return raw if path.startswith("/videos/") and len(path) > 8 else None
+
+
+def safe_material_page_url(provider: object, value: object, *, author: bool = False) -> str | None:
+    if provider == "pexels":
+        return safe_pexels_page_url(value, author=author)
+    if provider == "pixabay":
+        return safe_pixabay_page_url(value, author=author)
+    return None

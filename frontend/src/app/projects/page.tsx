@@ -28,11 +28,14 @@ const isProductionMode = (value: unknown): value is ProductionMode =>
 export default function ProjectsPage({
   searchParams,
 }: {
-  searchParams?: { mode?: string | string[] };
+  searchParams: Promise<{ mode?: string | string[] }>;
 }) {
   const router = useRouter();
+  const resolvedSearchParams = React.use(searchParams);
   const queryClient = useQueryClient();
-  const requestedMode = Array.isArray(searchParams?.mode) ? searchParams?.mode[0] : searchParams?.mode;
+  const requestedMode = Array.isArray(resolvedSearchParams.mode)
+    ? resolvedSearchParams.mode[0]
+    : resolvedSearchParams.mode;
   const [viewMode, setViewMode] = React.useState<"grid" | "list">("grid");
   const [searchQuery, setSearchQuery] = React.useState("");
   const [aspectFilter, setAspectFilter] = React.useState<string>("all");

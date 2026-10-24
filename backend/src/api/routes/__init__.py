@@ -4,6 +4,7 @@ from src.api.routes.events import router as events_router
 from src.api.routes.generation import router as generation_router
 from src.api.routes.health import router as health_router
 from src.api.routes.jobs import router as jobs_router
+from src.api.routes.observability import router as observability_router
 from src.api.routes.projects import router as projects_router
 from src.api.routes.providers import router as providers_router
 from src.api.routes.publishing import router as publishing_router
@@ -21,6 +22,7 @@ __all__ = [
     "assets_router",
     "generation_router",
     "jobs_router",
+    "observability_router",
     "publishing_router",
     "providers_router",
     "events_router",

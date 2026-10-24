@@ -8,6 +8,7 @@ import {
   Image as ImageIcon,
   Share2,
   Settings,
+  ClipboardList,
   LayoutDashboard,
   Flame,
 } from "lucide-react";
@@ -22,6 +23,7 @@ const navigation = [
   { name: "素材库", href: "/assets", icon: ImageIcon },
   { name: "发布中心", href: "/publishing", icon: Share2 },
   { name: "系统设置", href: "/settings", icon: Settings },
+  { name: "执行日志", href: "/observability", icon: ClipboardList },
 ];
 
 export function Sidebar() {

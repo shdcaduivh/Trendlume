@@ -16,6 +16,7 @@ from src.api.routes import (
     generation_router,
     health_router,
     jobs_router,
+    observability_router,
     projects_router,
     providers_router,
     publishing_router,
@@ -109,6 +110,7 @@ def create_app() -> FastAPI:
     app.include_router(artifacts_router, prefix=api_v1_prefix)
     app.include_router(generation_router, prefix=api_v1_prefix)
     app.include_router(jobs_router, prefix=api_v1_prefix)
+    app.include_router(observability_router, prefix=api_v1_prefix)
     app.include_router(publishing_router, prefix=api_v1_prefix)
     app.include_router(providers_router, prefix=api_v1_prefix)
     app.include_router(events_router, prefix=api_v1_prefix)

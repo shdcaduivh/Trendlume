@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.models.project import ProjectModel
 from src.models.trend import (
+    TrendItemModel,
     TrendObservationModel,
     TrendProjectMatchModel,
     TrendSourceRunModel,
@@ -205,6 +206,47 @@ async def test_trend_preferences_patch_preserves_unrelated_project_settings(
     assert project.default_production_settings["custom_setting"] == {"keep": True}
     assert project.default_production_settings["trends"]["include_keywords"] == ["new"]
     assert project.default_production_settings["trends"]["exclude_keywords"] == ["blocked"]
+
+
+@pytest.mark.asyncio
+async def test_approving_a_trend_proposal_returns_the_created_task(
+    client, test_session: AsyncSession
+):
+    project = ProjectModel(
+        id="proposal-approval-project", name="Proposal approval", mode="knowledge"
+    )
+    test_session.add(project)
+    await test_session.commit()
+
+    await TrendService(test_session).persist_results(
+        [
+            _source(
+                source_key="proposal-approval-source",
+                platform="weibo",
+                items=[{"title": "可验证热点", "rank": 1}],
+            )
+        ]
+    )
+    trend_item = await test_session.scalar(select(TrendItemModel))
+    assert trend_item is not None
+
+    created = await client.post(
+        "/api/v1/trends/proposals",
+        json={"project_id": project.id, "trend_item_id": trend_item.id},
+    )
+    assert created.status_code == 201
+    proposal = created.json()["data"]
+
+    approved = await client.post(
+        f"/api/v1/trends/proposals/{proposal['id']}/approve-and-create-task",
+        json={"expected_revision": proposal["revision"]},
+    )
+
+    assert approved.status_code == 200
+    payload = approved.json()["data"]
+    assert payload["proposal"]["status"] == "task_created"
+    assert payload["task"]["detail"]["type"] == "knowledge"
+    assert payload["task"]["detail"]["topic"] == "可验证热点"
 
 
 @pytest.mark.asyncio

@@ -70,10 +70,11 @@ async def test_seedream_uses_ark_auth_normalized_size_and_downloads_url(monkeypa
     assert result.height == 2560
     assert requests[0].headers["authorization"] == "Bearer ark-key"
     payload = json.loads(requests[0].content)
-    assert payload["model"] == "doubao-seedream-5-0-260128"
+    assert payload["model"] == "doubao-seedream-5-0-flash-260915"
     assert payload["size"] == "1440x2560"
     assert payload["prompt"] == f"{IMAGE_STYLE_PRESETS['chinese_ink']['description']}，A test storyboard"
     assert payload["stream"] is False
+    assert "sequential_image_generation" not in payload
     assert requests[1].url == "https://cdn.example/image.png"
 
 
@@ -97,6 +98,30 @@ async def test_seedream_accepts_base64_and_rejects_empty_media(monkeypatch):
 
     _mock_async_client(monkeypatch, module, empty_handler)
     with pytest.raises(ProviderException, match="空图像"):
+        await VolcengineImageProvider(api_key="ark-key").generate_image("test")
+
+
+@pytest.mark.asyncio
+async def test_seedream_names_an_empty_network_exception(monkeypatch):
+    import src.providers.image.volcengine_image as module
+
+    class FailingAsyncClient:
+        def __init__(self, **kwargs):
+            del kwargs
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, url, **kwargs):
+            del kwargs
+            raise httpx.ConnectError("", request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(module.httpx, "AsyncClient", FailingAsyncClient)
+
+    with pytest.raises(ProviderException, match="ConnectError"):
         await VolcengineImageProvider(api_key="ark-key").generate_image("test")
 
 
@@ -178,6 +203,30 @@ async def test_seedance_reports_task_failure_and_generation_timeout(monkeypatch)
     _mock_async_client(monkeypatch, module, request_timeout_handler)
     with pytest.raises(ProviderException, match="单次请求"):
         await VolcengineVideoProvider(api_key="key").generate_video("test")
+
+
+@pytest.mark.asyncio
+async def test_seedance_names_an_empty_network_exception(monkeypatch):
+    import src.providers.video.volcengine_video as module
+
+    class FailingAsyncClient:
+        def __init__(self, **kwargs):
+            del kwargs
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return None
+
+        async def post(self, url, **kwargs):
+            del kwargs
+            raise httpx.ConnectError("", request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(module.httpx, "AsyncClient", FailingAsyncClient)
+
+    with pytest.raises(ProviderException, match="ConnectError"):
+        await VolcengineVideoProvider(api_key="ark-key").generate_video("test")
 
 
 @pytest.mark.asyncio

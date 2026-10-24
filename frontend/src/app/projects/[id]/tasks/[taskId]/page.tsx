@@ -155,7 +155,7 @@ export default function TaskEditorPage() {
     try {
       if (kind === "voice") {
         await api.generateSceneTTS(sceneId, String(taskQuery.data?.generation_settings?.voice_id || "") || undefined, Number(taskQuery.data?.generation_settings?.speed || 1));
-        toast("旁白配音已更新。", "success");
+        toast(taskQuery.data?.detail.type === "drama" ? "已按人物音色更新该镜头对白声轨。" : "旁白配音已更新。", "success");
       } else {
         const mode = String(taskQuery.data?.generation_settings?.content_mode || "generated_image");
         if (mode === "online_asset") await api.generateSceneOnlineMaterial(sceneId);

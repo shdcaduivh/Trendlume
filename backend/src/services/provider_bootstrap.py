@@ -200,6 +200,26 @@ async def bootstrap_default_providers(session: AsyncSession) -> bool:
         )
     )
 
+    pixabay_key = getattr(settings, "pixabay_api_key", None)
+    session.add(
+        ProviderConfigModel(
+            id="prov_material_pixabay",
+            provider_type="material",
+            provider_name="pixabay",
+            display_name="Pixabay 在线视频素材",
+            enabled=True,
+            is_default=False,
+            config={
+                "locale": "zh",
+                "min_short_edge": 720,
+                "timeout": 15.0,
+                "download_timeout": 120.0,
+                "max_download_bytes": 200 * 1024 * 1024,
+            },
+            credentials_encrypted=secret_cipher.encrypt_dict({"api_key": pixabay_key}) if pixabay_key else None,
+        )
+    )
+
     # 4. TTS Default (Edge-TTS zero-cost)
     session.add(
         ProviderConfigModel(

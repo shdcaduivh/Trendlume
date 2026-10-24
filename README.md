@@ -1,166 +1,95 @@
-# 🎬 Trendlume
+# Trendlume
 
-> 从一个主题或现成文案开始，做出可发布的短视频，并保留对每个镜头的修改与重试权。
+> 面向本地创作者的 AI 短视频与短剧生产工作台：把灵感、脚本、连续性资源、分镜、配音和渲染放进一条可审核、可暂停、可重试的工作流。
 
-**由 AI 生成初稿，创作者始终保留控制权。** Trendlume 是一个面向不同内容赛道的开源自动化短视频生产工作台。在同一个本地工作台中，知识科普、电商带货与故事短剧三条赛道拥有各自专属的策划入口与生产流程，并共用底层的画面生成、语音合成、字幕对齐与本地视频渲染能力。
+Trendlume 以“AI 生成草稿，创作者确认后再生产”为原则。它适合在个人电脑或受信任的私有网络中使用；外部模型、素材库和发布平台是否可用，始终取决于你的账号、密钥、模型权限及平台规则。
 
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg?style=flat-square)](LICENSE) [![Python 3.11+](https://img.shields.io/badge/Python-3.11+-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/) [![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/) [![Next.js 14](https://img.shields.io/badge/Next.js-14-black?style=flat-square&logo=next.js&logoColor=white)](https://nextjs.org/) [![React 18](https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev/) [![SQLite](https://img.shields.io/badge/SQLite-3-003B57?style=flat-square&logo=sqlite&logoColor=white)](https://www.sqlite.org/) [![FFmpeg](https://img.shields.io/badge/FFmpeg-6.0+-007808?style=flat-square&logo=ffmpeg&logoColor=white)](https://ffmpeg.org/)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg?style=flat-square)](LICENSE)
+[![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
+[![FastAPI](https://img.shields.io/badge/FastAPI-backend-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![Next.js](https://img.shields.io/badge/Next.js-16-black?style=flat-square&logo=next.js&logoColor=white)](https://nextjs.org/)
+[![React](https://img.shields.io/badge/React-18-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev/)
 
-<p align="center">
-  <b>简体中文</b> | <a href="README_EN.md">English</a>
-</p>
+[English](README_EN.md)
 
-<p align="center">
-  <img src="docs/assets/trendlume-readme-hero.png" alt="Trendlume 面向不同内容赛道的视频生产工作台" />
-</p>
+## 能做什么
 
-## 三种生产模式
-
-| 赛道模式 | 适用场景与起点 | 专属生产流程 |
+| 模式 | 起点 | 主要流程 |
 | --- | --- | --- |
-| **知识科普** | 主题灵感、全网热点选题或现成文案 | 事实资料调研、知识策划卡、脚本大纲拆解、故事板工作室镜头级精修 |
-| **电商带货** | 商品参数事实与已选创意方案 | 商品真实属性清单、卖点约束校验、商业分镜、真实商品素材强锁定与合规质检 |
-| **故事短剧** | 故事创意或现有剧本文案 | 剧作世界观设定集、角色与场景库（支持多图角色一致性）、分集规划、逐镜头分镜、审核批准闸门 |
+| 知识科普 | 主题、热点或已有文案 | 调研与策划 → 脚本 → 分镜 → 媒体生成与渲染 |
+| 电商带货 | 商品事实、实拍素材和创意方案 | 商品约束校验 → 商业分镜 → 素材绑定 → 合成 |
+| 故事短剧 | 剧情设想或已有剧本 | 分集剧本 → 连续性资料库 → 分镜与角色对白 → 逐集生产 |
 
-三条赛道共用已配置的大语言模型、画面生成、语音合成服务与本地 FFmpeg 渲染引擎。为避免不必要的试错成本，**电商带货模式**会严格校验真实商品素材，商品主体镜头强制锁定实拍图，杜绝算法虚构商品外观；**故事短剧模式**则设有审核闸门，只有在分镜脚本与镜头通过确认后，才会真正触发媒体生成任务。
+通用能力包括：项目和任务管理、分镜编辑、图片/视频/配音 Provider 配置与连通性测试、本地素材与在线素材检索、FFmpeg 合成、产物下载、WorkflowJob 暂停/继续/重试，以及模型调用和各步骤执行日志。
 
-## 它能为你做什么
+## 短剧工作流
 
-- **按赛道组织生产**：创建项目时直接指定知识科普、电商带货或故事短剧赛道。工作区界面只呈现当前赛道相关的输入项与检查规则，告别通用模板繁杂且不契合的配置。
-- **镜头级可视化微调**：生成的视频不是不可控的黑盒。在分镜故事板中，你可以逐个镜头试听配音、微调旁白文字、替换画面或局部重绘。修改单个镜头的素材，绝不会打乱其他镜头的节奏。
-- **画面来源自由组合**：支持调用本地 ComfyUI，或火山方舟、阿里云百炼、Google Gemini 与 Veo 等云端图像与视频生成模型，也支持检索 Pexels 高清免版税素材、生成纯文字排版卡片，或直接绑定本地实拍素材。
-- **音画字幕自动对齐**：内置免费可用的微软语音合成服务（Edge-TTS），也支持接入火山引擎豆包语音。系统会根据生成的实际音频时长自动计算镜头时长，并排布双语或单语字幕，内置 19 款涵盖 9:16 竖屏、16:9 横屏及 1:1 方形的排版模板。
-- **断点续跑与局部重试**：流水线每个阶段自动存盘入库。网络抖动或程序意外退出后可随时继续；重新生成单镜画面无需重新合成整部视频。
-- **直连抖音创作者中心**：手机扫码即可授权绑定抖音账号，在发布中心直接填写标题、添加话题标签、选择封面帧，支持即时发布与定时排期。
-
-## 生产工作流
+短剧不是一次性批量出片。系统可以协助生成草稿和候选资源，但关键内容与每一集的媒体生产都由用户确认。
 
 ```text
-知识科普: 选题 / 热点 / 文案 ──> 资料调研与策划卡 ──> 脚本大纲拆解 ──> 故事板工作室 ──> 镜头精修与本地合成
-电商带货: 商品属性事实 ──> 创意方案 ──> 实拍素材强锁定 ──> 商业分镜 ──> 发布前合规质检 ──> 视频合成
-故事短剧: 故事想法 / 剧本 ──> 剧作设定集 ──> 角色与场景库 ──> 分集与分镜 ──> 审核批准 ──> 媒体制作
-                                                                                   │
-                                            共用外部模型服务集成、局部重试与本地渲染引擎 ───────┘
+剧情设想 / 已有剧本
+        ↓
+AI 生成或补全分集大纲、标题、冲突、结尾钩子与承接
+        ↓
+从剧本提取人物、地点、道具候选（保存为待审批资源）
+        ↓
+人工编辑、补充参考图/音色并审批连续性资料
+        ↓
+生成或编辑镜头、角色对白、角色音色和分镜计划
+        ↓
+用户逐集点击“开始生产” → 冻结本集快照 → WorkflowJob 执行
+        ↓
+查看步骤日志、预览/下载产物，按需局部修改和重试
 ```
 
-- **全网热点跟踪**：内置热点中心实时聚合主流平台公开热榜，结合项目偏好自动分析切入角度与大纲，确认后一键转为知识科普视频任务。
-- **自带脚本直通**：已有现成文案或剧本文本时，系统会自动跳过前期的资料检索阶段，直接进入分镜拆解与排版。
-- **真实素材锁定**：带货或纪实类内容可优先绑定实拍素材，系统会按照旁白语义自动关联或下载，杜绝画面无中生有。
+### 连续性与角色配音
 
-## 界面预览
+- 剧本分析会生成可编辑的人物、地点和道具候选，不会直接覆盖已审批资源。
+- 人物资料可保存外观、年龄阶段、服装规则、连续性备注、参考图和独立音色；同一年龄阶段会复用同一人物设定与参考图约束，以降低跨镜头外貌漂移。
+- 对白按角色拆分并生成独立声轨。生产前会检查“角色—对白—人物资源—音色”的映射；缺少角色对白或音色时，任务会停在准备检查而不会悄悄退化成单一旁白。
+- 资料库支持逐项审批与一键审批待审批资源。审批后的资源受保护；需要变更时创建新的待审批版本。
 
-| 01. 工作台总览 |
-| :---: |
-| <a href="docs/assets/screenshots/01-workbench-dashboard.png"><img src="docs/assets/screenshots/01-workbench-dashboard.png" width="100%" alt="工作台总览" /></a> |
-| 项目空间、活跃流水线与最新成片动态监控 |
+### 生产前检查
 
-| 02. 新建视频任务 | 03. 故事板工作室 |
-| :---: | :---: |
-| <a href="docs/assets/screenshots/02-create-task-modal.png"><img src="docs/assets/screenshots/02-create-task-modal.png" width="100%" alt="新建视频任务" /></a> | <a href="docs/assets/screenshots/03-storyboard-editor.png"><img src="docs/assets/screenshots/03-storyboard-editor.png" width="100%" alt="故事板工作室" /></a> |
-| 知识策划卡、选题拆解与画幅模板选择 | 流水线全阶段追踪、实时视频预览与模板微调 |
+开始某一集生产前，系统会检查该集的内容审核、项目模板/生产方案、已审批的人物/地点/道具、至少一个已审批 Shot、角色对白及音色、可用的生成 Provider 等条件。实际执行状态以该集的 **WorkflowJob** 为准；Task 仅保存内容审核和生产生命周期。
 
-| 04. 镜头级分镜精修 | 05. 任务流水线中心 |
-| :---: | :---: |
-| <a href="docs/assets/screenshots/04-storyboard-scenes.png"><img src="docs/assets/screenshots/04-storyboard-scenes.png" width="100%" alt="镜头级分镜精修" /></a> | <a href="docs/assets/screenshots/05-task-pipeline.png"><img src="docs/assets/screenshots/05-task-pipeline.png" width="100%" alt="任务流水线中心" /></a> |
-| 逐镜头调整旁白、试听配音、重新生成与素材绑定 | 集中管理各项目的生成任务，支持暂停、恢复与失败重试 |
+> 每一集必须由用户单独点击生产。创建剧季计划、补剧本或提取资源不会自动批量生成视频，也不会自动产生云端模型费用。
 
-| 06. 抖音发布中心 | 07. 系统模型与服务配置 |
-| :---: | :---: |
-| <a href="docs/assets/screenshots/06-douyin-publishing.png"><img src="docs/assets/screenshots/06-douyin-publishing.png" width="100%" alt="抖音发布中心" /></a> | <a href="docs/assets/screenshots/07-system-settings.png"><img src="docs/assets/screenshots/07-system-settings.png" width="100%" alt="系统设置" /></a> |
-| 扫码授权绑定创作者账号，配置标题标签与定时排期 | 集中管理与测试大语言模型、生图、视频、素材及语音合成渠道 |
+## 快速开始（源码开发）
 
-## 支持的模型与服务
+### 前置条件
 
-所有服务均在「系统设置」中配置与测试。密钥在本地加密存储，应用日志中会自动脱敏。
-
-| 服务类别 | 支持服务与模型 | 说明与前置条件 |
+| 工具 | 要求 | 用途 |
 | --- | --- | --- |
-| **全网热点** | 七大平台公开热榜 | 覆盖微博、抖音、知乎、今日头条、小红书、哔哩哔哩、百度，基于公开接口采集，无需平台账号或登录凭据 |
-| **大语言模型** | DeepSeek、OpenAI 兼容接口、Anthropic Claude、Cloudflare Workers AI、本地 Ollama | 日常创作推荐使用 DeepSeek 或本地私有化部署的 Ollama，成本经济可控 |
-| **事实检索** | Tavily 全网检索 | 用于联网获取事实依据与背景资料，需配置 Tavily 访问密钥（可选） |
-| **图像生成** | 本地 ComfyUI (Flux / SDXL 等)<br>火山方舟 Seedream<br>阿里云百炼 Qwen Image 3.0 Pro<br>Google Gemini Image<br>RunningHub 云端工作流 | 本地具备独立显卡可直连 ComfyUI；云端可选用火山方舟、阿里云百炼（支持角色与场景参考图）或 Google（支持多图角色一致性）；RunningHub 支持执行线上托管的 ComfyUI 工作流 |
-| **视频生成** | 本地 ComfyUI (Wan 2.1 / CogVideoX)<br>火山方舟 Seedance<br>阿里云百炼 Wan 2.7<br>Google Veo 3.1<br>RunningHub 视频工作流 | 本地生成需具备相应显存；云端支持火山方舟 Seedance、阿里云百炼 Wan 2.7（图生视频与文生视频）、Google Veo 3.1（支持参考图与首尾帧插值）或 RunningHub 节点映射 |
-| **素材库视频** | Pexels 免版税素材 | 免费高清实拍视频库，需配置 Pexels 访问密钥（可选） |
-| **语音合成** | 微软语音服务 Edge-TTS（内置免费）<br>火山引擎豆包语音 | 快速上手首选内置的微软语音，无需注册账号或填写密钥；追求更高拟真度可接入火山引擎豆包语音 |
-| **发布渠道** | 抖音创作者中心 | 官方网页扫码授权，支持即时发布与定时排期发布 |
+| Python | 3.11+ | 后端运行环境 |
+| [uv](https://docs.astral.sh/uv/getting-started/installation/) | 最新稳定版 | Python 依赖与虚拟环境管理 |
+| Node.js | 20+ LTS 建议 | 前端运行环境 |
+| npm | 随 Node.js 提供 | 前端依赖管理 |
+| FFmpeg / ffprobe | 已加入 `PATH` | 音视频合成和探测 |
 
-## 快速开始
+在 macOS 上可用 Homebrew 安装基础依赖：
 
-### 方式一：独立运行包（开箱即用，推荐）
-
-无需在宿主机安装 Python、Node.js、FFmpeg 或 Docker，下载解压即可运行：
-
-1. **下载**：前往 **GitHub Releases** 下载对应系统的压缩包（Windows 为 ZIP，macOS / Linux 为 tar.gz；可比对 `.sha256` 校验和）。
-2. **启动**：解压并运行 `Trendlume` 可执行文件（macOS / Linux 若遇权限提示，在终端执行 `chmod +x Trendlume-*`）。
-3. **创作**：程序会自动启动后端服务与前端界面，并在浏览器打开 [http://127.0.0.1:3000](http://127.0.0.1:3000)。首次进入「系统设置」填入大语言模型访问密钥即可开始创作。
-
-### 方式二：Docker Compose 部署
-
-适合习惯容器化或部署在私有服务器 / NAS 的用户。镜像内预装了运行环境、FFmpeg 与 Playwright Chromium：
-
-1. **启动容器**：
-
-   ```bash
-   docker compose up --build -d
-   docker compose ps
-   ```
-
-2. **访问工作台**：
-   - 前端访问地址：[http://127.0.0.1:8080](http://127.0.0.1:8080)
-   - 后端健康检查：[http://127.0.0.1:8000/api/v1/health](http://127.0.0.1:8000/api/v1/health)
-   - 首次使用请进入右上角「系统设置」配置大语言模型访问密钥（如 DeepSeek）。
-   - 查看运行日志：
-
-     ```bash
-     docker compose logs -f backend
-     docker compose logs -f frontend
-     ```
-
-3. **数据持久化目录**：
-
-   所有数据均持久化在本地项目的 **`./data`** 目录中（映射至容器内 `/app/data`）：
-   - `trendlume.db`：SQLite 数据库文件（存储项目空间、分镜故事板、流水线任务与服务配置）。
-   - `.credential-encryption-key`：本地密钥加密密钥，请妥善备份，切勿随意删除。
-   - `storage/`：渲染生成的视频成片、配音音频、字幕文件及上传的素材快照。
-
-## 本地源码开发
-
-如果你希望二次开发或调试功能，可在本地分别启动后端和前端：
-
-### 0. 环境依赖
-
-| 工具 | 最低版本要求 | 用途 |
-| --- | --- | --- |
-| **[Python](https://www.python.org/downloads/)** | 3.11+ | 后端服务运行环境 |
-| **[uv](https://docs.astral.sh/uv/getting-started/installation/)** | 最新稳定版 | Python 虚拟环境与依赖管理工具 |
-| **[Node.js](https://nodejs.org/en/download)** | 18.17+ (推荐 LTS) | 前端开发运行环境（自带 npm） |
-| **[FFmpeg](https://ffmpeg.org/download.html)** | 6.0+ | 音视频剪辑合成与多媒体探测（需加入系统环境变量 PATH） |
-
-验证命令：
 ```bash
-uv --version
-node --version
-npm --version
-ffmpeg -version
-ffprobe -version
+brew install uv node ffmpeg
 ```
 
 ### 1. 启动后端
 
+在仓库根目录打开终端：
+
 ```bash
 cp backend/.env.example backend/.env
-cd backend
-uv sync --extra dev
-uv run playwright install chromium
-uv run alembic upgrade head
-uv run uvicorn src.api.app:app --host 127.0.0.1 --port 8000 --reload
+uv sync --directory backend --extra dev
+uv run --directory backend playwright install chromium
+uv run --directory backend alembic upgrade head
+uv run --directory backend uvicorn src.api.app:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-> 提示：接口文档在后端 `DEBUG=true` 时可通过 [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs) 访问。
+健康检查：<http://127.0.0.1:8000/api/v1/health>。开发模式下的接口文档：<http://127.0.0.1:8000/docs>。
 
 ### 2. 启动前端
 
-另开终端窗口：
+另开一个终端：
 
 ```bash
 cd frontend
@@ -168,101 +97,109 @@ npm ci
 npm run dev
 ```
 
-前端界面访问地址为 [http://127.0.0.1:3000](http://127.0.0.1:3000)。
+打开 <http://127.0.0.1:3000>。
 
-## 安全与部署须知
+### 3. 第一次配置
 
-> **注意：切勿将本项目端口直接暴露在公网上！**
+进入「系统设置」，按实际要使用的能力配置并测试 Provider：
 
-- **无多租户与登录鉴权**：Trendlume 当前定位为**本地或私有可信网络下的单人创作者工作台**，未内置账号系统、登录鉴权及多租户数据隔离。
-- **未做公网安全渗透审计**：项目尚未经过专业的安全渗透审计。
-- **建议部署方案**：仅在个人电脑（`127.0.0.1` / `localhost`）或受保护的局域网内运行。若需远程访问，请使用 Tailscale、WireGuard 等私有网络，或在前置反向代理层配置 HTTP Basic Auth / OAuth2 Proxy 等身份验证机制。
+1. 配置一个语言模型，用于脚本、剧情设想和连续性资源候选。
+2. 按需配置图像和视频生成服务，或接入本地 ComfyUI。
+3. 配置语音合成服务，并为短剧人物选择或编辑独立音色。
+4. 如需在线素材，配置 Pexels 或 Pixabay 的访问凭据。
+5. 发布账号属于可选配置；先以平台授权页面、可用凭据和实际发布回执为准。
 
-## 产物清单
+Provider 的“测试成功”只表示当前连通性或一次测试请求成功，不替代实际模型权限、额度、内容安全策略和工作流节点检查。
 
-视频渲染完成后，任务详情页面可直接预览或下载以下产物：
+## Docker Compose
 
-- **最终成片**：本地 FFmpeg 渲染输出的 MP4 格式高清视频。
-- **外挂字幕轨**：`.srt` 与 `.ass` 字幕文件，可直接导入剪映、Premiere 或 DaVinci Resolve 进行后期精修。
-- **时间轴与清单文件**：`timeline.json` 与 `render_manifest.json`，记录每个分镜的音频片段、时间戳与排版参数。
+需要容器化运行时，可以在仓库根目录执行：
 
-## 后续开发计划
+```bash
+cp .env.example .env
+docker compose up --build -d
+docker compose ps
+```
 
-- [x] **全网热点中心**：聚合公开热榜，智能匹配项目选题偏好。
-- [x] **三大生产模式架构**：知识科普、电商带货与故事短剧专属策划入口。
-- [x] **云端图像与视频生成扩展**：接入阿里云百炼（Qwen Image / Wan 2.7）、Google（Gemini Image / Veo 3.1）与 RunningHub 云端 ComfyUI 工作流。
-- [ ] **接入更多模型与服务**：
-  - 接入 MiniMax、智谱清言等大语言模型接口
-  - 接入可灵 AI 等视频生成服务
-  - 接入支持丰富情感表达的语音合成服务
-- [ ] **拓展社交发布渠道**：
-  - 增加哔哩哔哩、小红书、YouTube、TikTok 等平台的视频发布支持。
+- 前端：<http://127.0.0.1:8080>（可用 `FRONTEND_PORT` 覆盖）
+- 后端健康检查：<http://127.0.0.1:8000/api/v1/health>
+- 查看日志：`docker compose logs -f backend`、`docker compose logs -f frontend`
+
+容器运行数据保存在本地 `./data/`，包括 SQLite 数据库、加密凭据密钥和生成产物。升级或重建前请备份该目录。
+
+## Provider 与外部服务
+
+下表描述的是适配层范围，不表示默认拥有所有服务的账号或模型权限。
+
+| 类别 | 当前适配范围 | 说明 |
+| --- | --- | --- |
+| 语言模型 | OpenAI 兼容接口、DeepSeek、Claude、Cloudflare、Ollama 等配置项 | 用于脚本、提取与策划；以系统设置中保存的 Provider 为准 |
+| 图像/视频生成 | ComfyUI、火山方舟、阿里云百炼、Google、RunningHub 等配置项 | 云端模型名称、区域、账户权限和内容策略由服务商决定 |
+| 语音合成 | Edge-TTS、火山引擎豆包语音等配置项 | 网络、账号策略或服务商限制可能导致失败；短剧按角色分别生成 |
+| 素材库视频 | Pexels、Pixabay | 搜索和下载需遵守各服务的许可和 API 规则 |
+| 发布渠道 | 发布账号/排期能力 | 仅在授权、账号权限和平台页面流程都满足时可用；不承诺红果或其他未接入官方 API 的平台自动发布 |
+
+## 产物、日志与可恢复性
+
+每个 WorkflowJob 记录步骤状态与错误信息。完成后通常可在任务中下载：
+
+- `final_video`：最终 MP4；
+- `scene_clip`：分镜片段；
+- `render_manifest`：渲染清单；
+- 字幕文件（SRT/ASS）和时间轴等辅助产物。
+
+系统设置中的调用日志用于查看模型请求、Provider、耗时、状态和脱敏后的错误摘要；任务/Job 页面用于查看每一步执行日志。遇到失败时，优先从失败步骤、Provider 响应和 Job 快照定位，再做局部重试，避免重复生成已成功的镜头。
+
+### FFmpeg 字幕提示
+
+系统可以保留 SRT/ASS 字幕作为独立产物。若本机 FFmpeg 缺少 `ass` 滤镜（运行 `ffmpeg -hide_banner -filters | rg ' ass '` 可检查），视频仍可在不烧录字幕的模式下渲染；安装带 `libass` 的 FFmpeg 后即可启用硬字幕效果。
+
+## 常见问题
+
+| 现象 | 优先检查 |
+| --- | --- |
+| 无法连接 `http://127.0.0.1:8188` | ComfyUI 是否已启动、端口是否一致、工作流节点和模型是否已安装。8188 被占用时应复用现有进程或为新实例指定其他端口。 |
+| 云端图像/视频模型返回 400/404 | 模型 ID、区域、账号白名单/权限、请求能力（图生视频或文生视频）和服务商内容审核结果。 |
+| 生产按钮不可点击 | 查看生产准备提示；常见原因是未审批 Shot、未审批连续性资源、角色没有对白或音色、Provider 不可用。 |
+| 成片只有旁白或人物缺失 | 补全角色对白、绑定人物与音色、审批并为人物/场景/道具绑定参考图，然后重新创建该集 Job。 |
+| `FFmpeg ... No such filter: 'ass'` | 使用带 `libass` 的 FFmpeg，或使用系统保留的外挂字幕产物。 |
+| 扫码后发布账号没有绑定 | 扫码不是充分条件；还需完成平台侧授权、回调/会话保存和账号权限校验。请以绑定结果与发布回执为准。 |
+
+## 安全与数据
+
+Trendlume 当前面向本地或私有可信网络下的单人创作，**没有多租户隔离或完整的公网鉴权安全边界**。不要把 3000/8000 端口直接暴露到公网。
+
+- Provider 凭据通过系统设置保存，并使用 `ENCRYPTION_KEY` / `CREDENTIAL_ENCRYPTION_KEY` 加密；生产环境必须替换 `.env` 中的示例值。
+- `data/` 包含项目、SQLite 数据库、资源、音视频和密钥材料。请定期备份，且不要提交到版本库或公开网盘。
+- 外部素材、人物肖像、配音和发布内容由使用者负责取得合法授权并遵守目标平台规则。
 
 ## 项目结构
 
 ```text
 Trendlume/
-├── backend/                          # 后端服务（Python 3.11+ / FastAPI）
-│   ├── alembic/                      # SQLite 数据库迁移版本
-│   ├── templates/                    # HTML/CSS 动态视频排版模板（9:16 / 16:9 / 1:1）
-│   ├── workflows/                    # ComfyUI 图像与视频工作流模板 (JSON)
-│   └── src/
-│       ├── api/                      # 接口路由（项目、任务、分镜、热点、发布、设置）
-│       ├── core/                     # 基础设施（配置、密钥加密、异常定义、统一日志）
-│       ├── domain/                   # 领域模型（赛道模式、画面来源契约）
-│       ├── models/                   # SQLAlchemy ORM 实体（项目、任务、分镜、热点、产物等）
-│       ├── providers/                # 外部服务适配器（大语言模型、生图、视频、素材、语音合成、发布）
-│       │   ├── image/                # 图像生成（ComfyUI、火山方舟、阿里云百炼、Google、RunningHub）
-│       │   ├── video/                # 视频生成（ComfyUI、火山方舟、阿里云百炼、Google、RunningHub）
-│       │   ├── llm/                  # 大语言模型（DeepSeek、OpenAI、Claude、Cloudflare、Ollama）
-│       │   ├── tts/                  # 语音合成（微软语音服务、火山引擎豆包语音）
-│       │   ├── materials/            # 在线素材（Pexels 免版税视频素材）
-│       │   └── publishing/           # 社交发布（抖音创作者中心）
-│       ├── repositories/             # 数据访问层（数据持久化封装）
-│       ├── schemas/                  # 数据传输对象与请求响应契约 (DTO)
-│       ├── services/                 # 业务逻辑与工作流运行时（流水线、渲染、热点调度）
-│       └── storage/                  # 本地持久化文件存储与资产管理
-├── frontend/                         # 前端工作台（Next.js 14 / React 18 / TailwindCSS）
-│   └── src/
-│       ├── app/                      # 页面路由（工作台、热点中心、项目库、任务中心、发布中心、系统设置）
-│       ├── components/               # 界面组件库（故事板工作室、分镜编辑卡、生产任务弹窗等）
-│       └── lib/                      # 前端接口客户端、状态契约与类型定义
-├── data/                             # 本地运行时持久化目录（已加入 .gitignore）
-│   ├── trendlume.db                  # SQLite 数据库文件
-│   ├── .credential-encryption-key    # 凭据加密密钥
-│   └── storage/                      # 视频、音频、字幕与素材快照
-└── tests/                            # 自动化测试套件（单元测试、流水线与集成回归）
+├── backend/                 # FastAPI、数据库迁移、Provider、工作流与渲染服务
+│   ├── src/api/             # 项目、任务、分镜、Job、Provider、日志和发布接口
+│   ├── src/providers/       # LLM、图像、视频、TTS、素材与发布适配器
+│   └── src/services/        # 剧本、连续性、生产、渲染、日志等业务服务
+├── frontend/                # Next.js 工作台
+│   └── src/components/      # 项目、短剧、分镜、设置和日志页面组件
+├── data/                    # 本地运行时数据（自动生成，勿提交）
+├── tests/                   # 后端自动化测试
+├── docker-compose.yml       # 容器编排
+└── docs/                    # 需求、设计和辅助文档
 ```
 
-## 常见说明
+## 开发验证
 
-- **访问凭据要求**：除内置的微软语音合成服务（Edge-TTS）免费可用（只需能访问网络）外，大语言模型、云端图像与视频生成及搜索服务需自行提供对应平台的访问密钥。热点中心默认通过公开接口采集，无需配置第三方平台账号或登录凭据。
-- **抖音扫码发布**：采用官方创作者中心网页扫码授权。若平台触发异地或短信二次核验，需在手机端配合确认。
-- **外部素材版权**：使用 Pexels 在线素材库时，请遵循其对应的免版税开源使用协议。
-- **本地渲染依赖**：本地运行源码时，依赖系统的 FFmpeg 以及 Playwright Chromium。如果生成时提示缺少浏览器，请执行 `uv run playwright install chromium`。
+```bash
+uv run --directory backend ruff check src tests
+uv run --directory backend pytest
 
-## 参与开发
-
-欢迎提交 Issue 与 Pull Request。开发约定请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。
-后端模型与服务适配层位于 [`backend/src/providers`](backend/src/providers)，前端交互逻辑位于 [`frontend/src`](frontend/src)。
-
-## 赞助与支持
-
-如果 Trendlume 对你的短视频创作或开发工作有所帮助，欢迎赞助支持项目的持续迭代！商务合作或交流可通过邮箱联系：[colin0921@outlook.com](mailto:colin0921@outlook.com)。
-
-| 微信支付 (WeChat Pay) | 支付宝 (Alipay) | PayPal |
-| :---: | :---: | :---: |
-| <img src="docs/assets/WeChatPay.png" width="220" alt="微信支付" /> | <img src="docs/assets/AliPay.png" width="220" alt="支付宝" /> | <img src="docs/assets/PayPal.png" width="220" alt="PayPal" /> |
-
-## 致谢
-
-本项目参考了以下开源项目，在此表示感谢：
-
-- [MoneyPrinterTurbo](https://github.com/harry0703/MoneyPrinterTurbo)
-- [Pixelle-Video](https://github.com/ATH-MaaS/Pixelle-Video)
-- [Easel](https://github.com/ZJU-REAL/Easel)
-- [social-auto-upload](https://github.com/dreammis/social-auto-upload)
+cd frontend
+npm run typecheck
+npm run build
+```
 
 ## 许可证
 
-本项目遵循 [Apache License 2.0](LICENSE) 开源许可证。
+本项目采用 [Apache License 2.0](LICENSE)。

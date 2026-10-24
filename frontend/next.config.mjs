@@ -4,6 +4,11 @@ import path from "node:path";
 const nextConfig = {
   reactStrictMode: true,
   output: "standalone",
+  turbopack: {
+    resolveAlias: {
+      "@": path.resolve(process.cwd(), "src"),
+    },
+  },
   webpack(config) {
     config.resolve.alias = {
       ...(config.resolve.alias || {}),

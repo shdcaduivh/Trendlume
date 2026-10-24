@@ -6,6 +6,7 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import urlparse
 
 from loguru import logger
 
@@ -23,6 +24,38 @@ class QRSessionState:
     storage_state: dict[str, Any] | None = None
     error_message: str | None = None
     user_info: dict[str, Any] = field(default_factory=dict)
+    completed_account_id: str | None = None
+
+
+_DOUYIN_SESSION_COOKIE_NAMES = frozenset({"sessionid", "sessionid_ss"})
+_DOUYIN_AUTH_FLAG_VALUES = frozenset({"1", "true", "yes", "logged_in"})
+
+
+def _has_douyin_login_cookie(cookies: list[dict[str, Any]]) -> bool:
+    """Return true only for cookies that establish an authenticated Douyin session.
+
+    Anonymous tracking cookies such as ``sid_tt`` are deliberately excluded: they
+    are set before login and previously made the browser-state check unreliable.
+    """
+    for cookie in cookies:
+        name = str(cookie.get("name") or "").lower()
+        value = str(cookie.get("value") or "").strip()
+        if not value:
+            continue
+        if name in _DOUYIN_SESSION_COOKIE_NAMES:
+            return True
+        if name == "passport_auth_status" and value.lower() in _DOUYIN_AUTH_FLAG_VALUES:
+            return True
+    return False
+
+
+def _is_douyin_creator_url(url: str) -> bool:
+    """Accept every creator-center route, not just the legacy creator-micro path."""
+    try:
+        hostname = (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return False
+    return hostname == "creator.douyin.com" or hostname.endswith(".creator.douyin.com")
 
 
 async def _locator_to_data_url(locator: Any) -> str:
@@ -95,7 +128,7 @@ class PlatformAuthService:
     def cancel_qr_session(self, session_id: str) -> bool:
         """Cancel an ongoing QR login session"""
         session = self._sessions.get(session_id)
-        if not session or session.status in {"success", "expired", "timeout", "error"}:
+        if not session or session.status in {"success", "completed", "expired", "timeout", "error"}:
             return False
         session.status = "error"
         session.error_message = "已取消扫码登录会话"
@@ -231,26 +264,30 @@ class PlatformAuthService:
             logger.info(f"Douyin QR code acquired for session {session.session_id}")
 
             async def check_login():
-                # 1. Check if URL navigated to creator micro management/dashboard
-                if "creator.douyin.com/creator-micro" in page.url:
-                    # Check if actual login dialog or QR code is still visible
-                    login_markers = [
-                        page.locator('div#animate_qrcode_container').first,
-                        page.locator('div[class*="scan_qrcode_login_content"]').first,
-                        page.locator('div[class*="login-container"]').first,
-                        page.get_by_text("二维码失效", exact=True).first,
-                    ]
-                    has_visible_marker = False
-                    for marker in login_markers:
-                        if await marker.count():
-                            try:
-                                if await marker.is_visible():
-                                    has_visible_marker = True
-                                    break
-                            except Exception:
-                                pass
-                    if not has_visible_marker:
-                        # Try to capture username & display name
+                # Creator center now completes QR login on several routes, not
+                # just the historical /creator-micro dashboard route.
+                login_markers = [
+                    page.locator('div#animate_qrcode_container').first,
+                    page.locator('div[class*="scan_qrcode_login_content"]').first,
+                    page.locator('div[class*="login-container"]').first,
+                    page.get_by_text("二维码失效", exact=True).first,
+                ]
+                has_visible_marker = False
+                for marker in login_markers:
+                    if await marker.count():
+                        try:
+                            if await marker.is_visible():
+                                has_visible_marker = True
+                                break
+                        except Exception:
+                            pass
+
+                # Cookie state plus a dismissed QR panel is the stable
+                # cross-version signal.  Do not treat pre-login sid_tt as proof.
+                try:
+                    cookies = await b_session.context.cookies()
+                    has_session = _has_douyin_login_cookie(cookies)
+                    if has_session and not has_visible_marker and _is_douyin_creator_url(page.url):
                         try:
                             name_el = page.locator(
                                 ".name-text, .user-name, [class*='avatar-name'], [class*='userName'], [class*='user-card']"
@@ -262,24 +299,8 @@ class PlatformAuthService:
                                     session.user_info["display_name"] = u_name
                         except Exception:
                             pass
-                        await page.wait_for_timeout(2000)
+                        await page.wait_for_timeout(1200)
                         return True
-
-                # 2. Check context cookies for active session cookies
-                try:
-                    cookies = await b_session.context.cookies()
-                    has_session = any(
-                        c.get("name") in ["sessionid", "sessionid_ss", "sid_tt", "passport_auth_status"]
-                        and c.get("value")
-                        for c in cookies
-                    )
-                    if has_session and "creator.douyin.com" in page.url:
-                        qr_box = page.locator(
-                            'div#animate_qrcode_container img, div[class*="scan_qrcode_login_content"] img'
-                        ).first
-                        if not (await qr_box.count() and await qr_box.is_visible()):
-                            await page.wait_for_timeout(2000)
-                            return True
                 except Exception:
                     pass
 

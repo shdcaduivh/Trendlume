@@ -93,6 +93,7 @@ class TaskResponse(BaseModel):
     generation_settings: dict[str, Any]
     publishing_settings: dict[str, Any]
     detail: dict[str, Any]
+    scenes_count: int = 0
     created_at: datetime
     updated_at: datetime
     latest_job: WorkflowJobResponse | None = None
