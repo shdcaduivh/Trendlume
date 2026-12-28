@@ -27,6 +27,45 @@ class AssetBatchRequest(BaseModel):
     asset_ids: list[str] = Field(min_length=1, max_length=100)
 
 
+class OnlineMaterialSearchRequest(BaseModel):
+    project_id: str = Field(min_length=1, max_length=64)
+    keyword: str = Field(min_length=1, max_length=300)
+    provider_id: str | None = Field(default=None, max_length=64)
+    aspect_ratio: str = Field(default="9:16", pattern=r"^(9:16|16:9|1:1)$")
+    min_duration_seconds: float = Field(default=0, ge=0, le=3600)
+    limit: int = Field(default=12, ge=1, le=40)
+
+
+class OnlineMaterialCandidate(BaseModel):
+    candidate_id: str
+    provider: str
+    external_id: str
+    title: str
+    source_page_url: str | None = None
+    author: str | None = None
+    author_url: str | None = None
+    duration_seconds: float | None = None
+    width: int | None = None
+    height: int | None = None
+
+
+class OnlineMaterialSearchResponse(BaseModel):
+    cached: bool
+    candidates: list[OnlineMaterialCandidate]
+
+
+class OnlineMaterialImportRequest(BaseModel):
+    project_id: str = Field(min_length=1, max_length=64)
+    candidate_id: str = Field(min_length=1, max_length=80)
+    provider_id: str | None = Field(default=None, max_length=64)
+    aspect_ratio: str = Field(default="9:16", pattern=r"^(9:16|16:9|1:1)$")
+
+
+class OnlineMaterialImportResponse(BaseModel):
+    asset_id: str
+    reused: bool
+
+
 class AssetBatchTagsRequest(AssetBatchRequest):
     tags: list[str] = Field(min_length=1, max_length=20)
 

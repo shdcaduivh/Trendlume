@@ -30,6 +30,7 @@ from src.models.task_detail import (
     DramaTaskShotModel,
 )
 from src.models.workflow import WorkflowJobModel
+from src.schemas.asset import AssetResponse
 from src.schemas.common import APIResponse
 from src.schemas.drama import (
     DramaAssetCandidateResponse,
@@ -64,13 +65,20 @@ from src.schemas.drama import (
     DramaSeasonQualityReport,
     DramaSeasonScriptRunResponse,
 )
-from src.schemas.product import ProductCreate, ProductResponse, ProductUpdate
+from src.schemas.product import (
+    ProductCreate,
+    ProductImageGenerateRequest,
+    ProductImageGenerateResult,
+    ProductResponse,
+    ProductUpdate,
+)
 from src.schemas.project import ProjectCreate, ProjectDetailResponse, ProjectResponse, ProjectUpdate
 from src.schemas.task import TaskCreate, TaskResponse
 from src.schemas.template import ProjectTemplateResponse, ProjectTemplateUpdate
 from src.schemas.workflow import WorkflowJobResponse
 from src.services.asset_service import AssetService
 from src.services.drama_asset_extraction_service import DramaAssetExtractionService
+from src.services.drama_episode_draft import Library, Story, confirm_library, draft_episode
 from src.services.drama_script_service import DramaScriptService
 from src.services.production_job_service import ProductionJobService
 from src.services.project_service import ProjectService
@@ -292,7 +300,7 @@ async def generate_drama_reference_images(
     if not rows:
         raise ValidationException("没有可生成参考图的连续性资源。")
 
-    provider = await ProviderManager(db).get_image()
+    provider = await ProviderManager(db).get_image() if payload.provider == "configured" else None
     assets = AssetService(db)
     results: list[DramaReferenceImageGenerateResult] = []
     for kind, resource in rows:
@@ -302,11 +310,17 @@ async def generate_drama_reference_images(
             ))
             continue
         try:
-            generated = await provider.generate_image(
-                prompt=_drama_reference_prompt(kind, resource),
-                aspect_ratio=project.aspect_ratio or "9:16",
-                style_preset=payload.style_preset,
-            )
+            if payload.provider == "codex":
+                from src.providers.drama_reference import reference_image
+
+                description = getattr(resource, "visual_description", "") or getattr(resource, "description", "") or ""
+                generated = await reference_image(kind, resource.name, description, payload.style_preset)
+            else:
+                generated = await provider.generate_image(
+                    prompt=_drama_reference_prompt(kind, resource),
+                    aspect_ratio=project.aspect_ratio or "9:16",
+                    style_preset=payload.style_preset,
+                )
             extension = str(generated.format or "png").lower().lstrip(".")
             if not extension.isalnum() or len(extension) > 10:
                 extension = "png"
@@ -320,7 +334,7 @@ async def generate_drama_reference_images(
                 height=generated.height,
                 metadata={
                     "source_kind": "drama_reference_candidate",
-                    "provider": getattr(provider, "name", "unknown"),
+                    "provider": "codex" if payload.provider == "codex" else getattr(provider, "name", "unknown"),
                     "resource_id": resource.id,
                     "resource_kind": kind,
                     "approval_required": True,
@@ -944,6 +958,18 @@ async def extract_drama_assets(
     return APIResponse(data=await DramaAssetExtractionService(db).extract(plan))
 
 
+@router.post("/{project_id}/episode-drafts")
+async def generate_episode_draft(project_id: str, payload: Story, db: AsyncSession = Depends(get_db)):
+    project = await _drama_project(db, project_id)
+    return APIResponse(data=await draft_episode(db, project, payload))
+
+
+@router.post("/{project_id}/episode-drafts/confirm-resources")
+async def confirm_episode_resources(project_id: str, payload: Library, db: AsyncSession = Depends(get_db)):
+    await _drama_project(db, project_id)
+    return APIResponse(data=await confirm_library(db, project_id, payload))
+
+
 @router.post(
     "/{project_id}/resource-drafts",
     response_model=APIResponse[DramaResourceDraftResponse],
@@ -1174,14 +1200,10 @@ async def create_drama_season_production_tasks(
             "以下分集剧本尚未确认，不能创建生产任务："
             + "、".join(map(str, unapproved_episodes))
         )
-    linked = {"character_ids": [], "location_ids": [], "prop_ids": []}
-    for candidate in await db.scalars(
-        select(DramaAssetCandidateModel).where(
-            DramaAssetCandidateModel.season_plan_id == season_plan_id
-        )
-    ):
-        if candidate.linked_resource_id:
-            linked[f"{candidate.kind}_ids"].append(candidate.linked_resource_id)
+    # Resource candidates contain the AI-recognized episode coverage.  Do not
+    # attach every approved project asset to every episode: that bloats prompts
+    # and makes unrelated people, places and props appear in a shot.
+    script_service = DramaScriptService(db)
     tasks = []
     existing_by_episode = {
         detail.episode_number: detail.task_id
@@ -1193,8 +1215,16 @@ async def create_drama_season_production_tasks(
         if episode.status != "approved":
             continue
         if episode.episode_number in existing_by_episode:
+            existing_detail = await db.get(
+                DramaTaskEpisodeModel, existing_by_episode[episode.episode_number]
+            )
+            if existing_detail is not None:
+                await script_service._initialize_episode_resource_selection(
+                    existing_detail, episode
+                )
             tasks.append(await service.get_task(existing_by_episode[episode.episode_number]))
             continue
+        linked = await script_service._episode_resource_selection(project_id, episode)
         task = await service.create_task(
             project_id,
             TaskCreate.model_validate(
@@ -1210,6 +1240,7 @@ async def create_drama_season_production_tasks(
                             "core_conflict": episode.core_conflict,
                             "opening_continuity": episode.opening_continuity,
                             "ending_hook": episode.ending_hook,
+                            "auto_resource_selection_initialized": True,
                         },
                         "review_status": "approved",
                     },
@@ -1217,6 +1248,7 @@ async def create_drama_season_production_tasks(
             ),
         )
         tasks.append(await service.approve(task.id))
+    await db.commit()
     return APIResponse(data=[_task(task) for task in tasks])
 
 
@@ -1684,6 +1716,137 @@ async def patch_project_product(
         setattr(product, key, value)
     await db.commit()
     return APIResponse(data=product)
+
+
+def _commerce_image_prompt(
+    product: ProductModel, *, kind: str, sequence_index: int
+) -> str:
+    """Build a factual commercial-image prompt without inventing claims."""
+    facts = []
+    if product.brand:
+        facts.append(f"品牌：{product.brand}")
+    if product.description:
+        facts.append(f"商品描述：{product.description}")
+    if product.specifications:
+        facts.append(f"规格：{product.specifications}")
+    for item in (product.truth_sheet or {}).get("facts", []):
+        if isinstance(item, dict) and item.get("user_confirmed"):
+            facts.append(f"{item.get('field', '商品事实')}：{item.get('value', '')}")
+    factual_context = "；".join(str(item) for item in facts if str(item).strip())
+    if kind == "main":
+        composition = (
+            "电商商品主图：单个商品居中完整展示，干净纯色或浅色背景，"
+            "清晰边缘与真实棚拍光线，画面不含人物、不含价格、促销文案、水印、Logo 重绘或额外商品。"
+        )
+    else:
+        variants = (
+            "使用场景中完整展示商品，突出真实使用关系",
+            "商品关键材质和结构细节的近景，保持完整可辨识",
+            "商品与适度布景的生活方式展示，主体始终清晰可见",
+            "商品功能相关的干净场景展示，不加入无法证实的效果",
+        )
+        composition = (
+            f"电商详情图第 {sequence_index + 1} 张：{variants[sequence_index % len(variants)]}；"
+            "画面不含价格、促销文案、水印或虚构认证标识。"
+        )
+    return (
+        f"商品名称：{product.title}。{factual_context}\n{composition}\n"
+        "必须保持商品名称所对应的品类、外观、颜色、包装与规格一致；"
+        "这是一张需要人工确认的 AI 商品商业图，不要编造商品功能或参数。"
+    )
+
+
+@router.post(
+    "/{project_id}/product/generate-images",
+    response_model=APIResponse[list[ProductImageGenerateResult]],
+)
+async def generate_product_images(
+    project_id: str,
+    payload: ProductImageGenerateRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    """Generate commerce imagery only after an explicit editor action.
+
+    Provider retries are deliberately disabled: each image call is billable.
+    Successful images survive a later batch failure and are bound to the
+    product as auditable assets.
+    """
+    project = await db.get(ProjectModel, project_id)
+    if project is None:
+        raise NotFoundException("Project", project_id)
+    if project.mode != "commerce":
+        raise ValidationException("只有 Commerce Project 可以生成商品主图和详情图。")
+    product = await db.scalar(select(ProductModel).where(ProductModel.project_id == project_id))
+    if product is None or not product.title.strip():
+        raise ValidationException("请先保存主商品名称与描述，再生成商品图片。")
+
+    provider = await ProviderManager(db).get_image()
+    assets = AssetService(db)
+    role = "main_image" if payload.kind == "main" else "detail_image"
+    results: list[ProductImageGenerateResult] = []
+    for index in range(payload.count):
+        try:
+            generated = await provider.generate_image(
+                prompt=_commerce_image_prompt(product, kind=payload.kind, sequence_index=index),
+                aspect_ratio="1:1",
+                width=1024,
+                height=1024,
+            )
+            extension = str(generated.format or "png").lower().lstrip(".")
+            if not extension.isalnum() or len(extension) > 10:
+                extension = "png"
+            asset = await assets.save_asset(
+                content=generated.image_bytes,
+                file_name=f"product_{payload.kind}_{product.id}_{uuid4().hex[:6]}.{extension}",
+                mime_type=generated.mime_type or "image/png",
+                asset_type=AssetType.IMAGE,
+                project_id=project_id,
+                width=generated.width,
+                height=generated.height,
+                metadata={
+                    "source_kind": "commerce_generated_image",
+                    "provider": getattr(provider, "name", "unknown"),
+                    "product_id": product.id,
+                    "role": role,
+                    "prompt_kind": payload.kind,
+                    "approval_required": True,
+                },
+            )
+            asset_response = AssetResponse(
+                id=asset.id,
+                project_id=project_id,
+                asset_type=AssetType.IMAGE,
+                file_name=asset.file_name,
+                file_path=asset.file_path,
+                mime_type=asset.mime_type,
+                file_size_bytes=asset.file_size_bytes,
+                duration_seconds=asset.duration_seconds,
+                width=asset.width,
+                height=asset.height,
+                metadata_json=asset.metadata_json,
+                created_at=asset.created_at,
+            )
+            db.add(ProductAssetModel(
+                id=f"product_asset_{uuid4().hex[:12]}",
+                product_id=product.id,
+                asset_id=asset.id,
+                asset_type=AssetType.IMAGE.value,
+                role=role,
+                source_kind="generated",
+                alt_text=f"{product.title} {'主图' if role == 'main_image' else '详情图'}",
+                sort_order=len(product.assets) + index,
+                metadata_json={"approval_required": True, "prompt_kind": payload.kind},
+            ))
+            await db.commit()
+            results.append(
+                ProductImageGenerateResult(
+                    role=role, status="generated", asset=asset_response
+                )
+            )
+        except Exception as exc:
+            await db.rollback()
+            results.append(ProductImageGenerateResult(role=role, status="failed", error=str(exc)))
+    return APIResponse(data=results)
 
 
 @router.post(

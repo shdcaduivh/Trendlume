@@ -53,6 +53,10 @@ async def bootstrap_default_providers(session: AsyncSession) -> bool:
         active_llm_id = configured_active_llm
     elif "deepseek" in base_hint:
         active_llm_id = "deepseek"
+    elif "minimax" in base_hint:
+        active_llm_id = "minimax"
+    elif "bigmodel.cn" in base_hint or "zhipu" in base_hint:
+        active_llm_id = "zhipu"
     elif "anthropic" in base_hint or "claude" in base_hint:
         active_llm_id = "claude"
     elif "cloudflare" in base_hint:
@@ -65,6 +69,10 @@ async def bootstrap_default_providers(session: AsyncSession) -> bool:
         active_llm_id = "custom"
     elif getattr(settings, "deepseek_api_key", None):
         active_llm_id = "deepseek"
+    elif getattr(settings, "minimax_api_key", None):
+        active_llm_id = "minimax"
+    elif getattr(settings, "zhipu_api_key", None):
+        active_llm_id = "zhipu"
     elif getattr(settings, "claude_api_key", None):
         active_llm_id = "claude"
     elif getattr(settings, "cloudflare_api_key", None):
@@ -84,6 +92,26 @@ async def bootstrap_default_providers(session: AsyncSession) -> bool:
             "model": default_llm_model("deepseek"),
             "key": getattr(settings, "deepseek_api_key", None) or (llm_key if "deepseek" in base_hint else None),
             "is_default": active_llm_id == "deepseek",
+        },
+        {
+            "id": "prov_llm_minimax",
+            "name": "minimax",
+            "display": "MiniMax M3",
+            "base_url": "https://api.minimax.io/v1",
+            "model": default_llm_model("minimax"),
+            "key": getattr(settings, "minimax_api_key", None)
+            or (llm_key if "minimax" in base_hint else None),
+            "is_default": active_llm_id == "minimax",
+        },
+        {
+            "id": "prov_llm_zhipu",
+            "name": "zhipu",
+            "display": "智谱 GLM-5.3 Flash",
+            "base_url": "https://open.bigmodel.cn/api/paas/v4",
+            "model": default_llm_model("zhipu"),
+            "key": getattr(settings, "zhipu_api_key", None)
+            or (llm_key if "bigmodel.cn" in base_hint or "zhipu" in base_hint else None),
+            "is_default": active_llm_id in {"zhipu", "zhipuai", "zai", "z.ai"},
         },
         {
             "id": "prov_llm_openai",
@@ -276,6 +304,27 @@ async def bootstrap_default_providers(session: AsyncSession) -> bool:
                 "timeout": 300.0,
             },
             credentials_encrypted=secret_cipher.encrypt_dict(comfy_creds) if comfy_creds else None,
+        )
+    )
+
+    session.add(
+        ProviderConfigModel(
+            id="prov_video_kling",
+            provider_type="video",
+            provider_name="kling",
+            display_name="可灵 AI Kling 3.0",
+            enabled=True,
+            is_default=False,
+            config={
+                "base_url": "https://api-singapore.klingai.com",
+                "model": "kling-3.0",
+                "resolution": "720p",
+                "timeout": 60.0,
+                "generation_timeout": 1800.0,
+                "poll_interval": 5.0,
+                "watermark": False,
+            },
+            credentials_encrypted=None,
         )
     )
 

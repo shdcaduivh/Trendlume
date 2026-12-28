@@ -56,6 +56,14 @@ class MaterialProvider(Protocol):
     ) -> MaterialDownload:
         ...
 
+    async def preview_url(
+        self,
+        external_id: str,
+        aspect_ratio: str = "9:16",
+    ) -> str:
+        """Return a short-lived provider rendition URL without downloading it."""
+        ...
+
     async def search_videos(self, request) -> list[MaterialCandidate]:
         """Compatibility helper for callers using a request object."""
         ...

@@ -53,6 +53,18 @@ class TrendSourceCatalogResponse(BaseModel):
     platform_label: str
     primary_available: bool = Field(description="是否已配置主源地址；不代表最近一次请求成功。")
     fallback_available: bool = Field(description="是否已配置备用源地址；不代表最近一次请求成功。")
+    enabled: bool = Field(description="是否允许该系统登记来源参与后续刷新和订阅。")
+    display_order: int = Field(ge=0, description="来源在热点中心中的展示与调度顺序。")
+
+
+class TrendSourceDirectoryItemUpdate(BaseModel):
+    source_key: str = Field(min_length=1, max_length=80)
+    enabled: bool
+    display_order: int = Field(default=0, ge=0, le=999)
+
+
+class TrendSourceDirectoryUpdate(BaseModel):
+    sources: list[TrendSourceDirectoryItemUpdate] = Field(min_length=1, max_length=50)
 
 
 class TrendRunResponse(BaseModel):

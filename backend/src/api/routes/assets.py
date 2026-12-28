@@ -2,7 +2,7 @@ import mimetypes
 import os
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 
 from src.api.dependencies import get_asset_service
 from src.core.exceptions import StorageException, ValidationException
@@ -13,13 +13,86 @@ from src.schemas.asset import (
     AssetBatchResult,
     AssetBatchTagsRequest,
     AssetResponse,
+    OnlineMaterialCandidate,
+    OnlineMaterialImportRequest,
+    OnlineMaterialImportResponse,
+    OnlineMaterialSearchRequest,
+    OnlineMaterialSearchResponse,
 )
 from src.schemas.common import APIResponse
 from src.services.asset_service import AssetService
+from src.services.material_service import (
+    MaterialImportRequest,
+    MaterialSearchRequest,
+    MaterialService,
+)
 from src.services.media_probe import media_probe_service
 from src.storage.local_storage import local_storage
 
 router = APIRouter(prefix="/assets", tags=["Assets"])
+
+
+@router.post(
+    "/online-material/search", response_model=APIResponse[OnlineMaterialSearchResponse]
+)
+async def search_online_materials(
+    payload: OnlineMaterialSearchRequest,
+    service: AssetService = Depends(get_asset_service),
+):
+    _, cached, candidates = await MaterialService(service.session).search(
+        payload.project_id,
+        MaterialSearchRequest(
+            keyword=payload.keyword,
+            provider_id=payload.provider_id,
+            aspect_ratio=payload.aspect_ratio,
+            min_duration_seconds=payload.min_duration_seconds,
+            limit=payload.limit,
+        ),
+    )
+    return APIResponse(data=OnlineMaterialSearchResponse(
+        cached=cached,
+        candidates=[OnlineMaterialCandidate(**candidate.__dict__) for candidate in candidates],
+    ))
+
+
+@router.get("/online-material/{candidate_id}/preview")
+async def preview_online_material(
+    candidate_id: str,
+    project_id: str = Query(..., min_length=1, max_length=64),
+    provider_id: str | None = Query(default=None, max_length=64),
+    aspect_ratio: str = Query(default="9:16", pattern="^(9:16|16:9|1:1)$"),
+    service: AssetService = Depends(get_asset_service),
+):
+    """Redirect a video element to an ephemeral provider rendition.
+
+    No file is downloaded into Trendlume storage and no project binding is
+    created until the user explicitly imports the candidate.
+    """
+    url = await MaterialService(service.session).preview_url(
+        project_id,
+        candidate_id,
+        provider_id=provider_id,
+        aspect_ratio=aspect_ratio,
+    )
+    return RedirectResponse(url=url, status_code=307)
+
+
+@router.post(
+    "/online-material/import", response_model=APIResponse[OnlineMaterialImportResponse]
+)
+async def import_online_material(
+    payload: OnlineMaterialImportRequest,
+    service: AssetService = Depends(get_asset_service),
+):
+    asset, _, reused = await MaterialService(service.session).import_candidate(
+        payload.project_id,
+        MaterialImportRequest(
+            candidate_id=payload.candidate_id,
+            provider_id=payload.provider_id,
+            aspect_ratio=payload.aspect_ratio,
+        ),
+    )
+    return APIResponse(data=OnlineMaterialImportResponse(asset_id=asset.id, reused=reused))
 
 
 @router.post(

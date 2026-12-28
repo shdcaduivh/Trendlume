@@ -105,3 +105,75 @@ async def test_refresh_endpoint_persists_registered_adapter(client, monkeypatch)
     assert response.json()["data"]["status"] == "completed"
     feed = await client.get("/api/v1/trends", params={"freshness": "all"})
     assert feed.json()["data"]["items"][0]["title"] == "实时刷新热点"
+
+
+@pytest.mark.asyncio
+async def test_controlled_source_directory_filters_refresh_without_network_for_disabled_source(
+    client, monkeypatch
+):
+    """Only registered, enabled sources may run; legacy data defaults to enabled."""
+
+    calls: list[str] = []
+
+    class Adapter:
+        adapter_name = "fixture-controlled"
+
+        def __init__(self, source_key: str, platform: str) -> None:
+            self.source_key = source_key
+            self.platform = platform
+            self.label = source_key
+
+        async def fetch(self):
+            calls.append(self.source_key)
+            return TrendSourceResult(
+                source_key=self.source_key,
+                adapter_name=self.adapter_name,
+                platform=self.platform,
+                status="fresh",
+                items=(),
+            )
+
+    registry = TrendSourceRegistry()
+    registry.register("fixture-first", Adapter("fixture-first", "weibo"))
+    registry.register("fixture-second", Adapter("fixture-second", "zhihu"))
+    monkeypatch.setattr(trends_route.trend_scheduler, "registry", registry)
+
+    initial = await client.get("/api/v1/trends/sources")
+    assert initial.status_code == 200
+    assert [item["enabled"] for item in initial.json()["data"]] == [True, True]
+
+    configured = await client.put(
+        "/api/v1/trends/sources",
+        json={
+            "sources": [
+                {"source_key": "fixture-first", "enabled": False, "display_order": 20},
+                {"source_key": "fixture-second", "enabled": True, "display_order": 10},
+            ]
+        },
+    )
+    assert configured.status_code == 200
+    assert [item["source_key"] for item in configured.json()["data"]] == ["fixture-second", "fixture-first"]
+
+    refreshed = await client.post("/api/v1/trends/refresh", json={})
+    assert refreshed.status_code == 200
+    assert refreshed.json()["data"]["source_count"] == 1
+    assert calls == ["fixture-second"]
+
+    disabled = await client.post(
+        "/api/v1/trends/refresh", json={"source_keys": ["fixture-first"]}
+    )
+    assert disabled.status_code == 422
+    assert "已禁用" in disabled.json()["error"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_controlled_source_directory_rejects_unknown_source_keys(client, monkeypatch):
+    registry = TrendSourceRegistry()
+    monkeypatch.setattr(trends_route.trend_scheduler, "registry", registry)
+
+    response = await client.put(
+        "/api/v1/trends/sources",
+        json={"sources": [{"source_key": "not-registered", "enabled": True}]},
+    )
+    assert response.status_code == 422
+    assert "不支持的趋势来源" in response.json()["error"]["message"]

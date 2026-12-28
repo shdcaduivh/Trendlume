@@ -37,6 +37,31 @@ export const CONTENT_MODE_VALUES = [
 ] as const;
 export type ContentMode = (typeof CONTENT_MODE_VALUES)[number];
 export type DramaContentMode = Extract<ContentMode, "generated_image" | "generated_video">;
+
+export interface ProductImageGenerateResult {
+  role: "main_image" | "detail_image";
+  status: "generated" | "failed";
+  asset: Asset | null;
+  error: string | null;
+}
+
+export interface OnlineMaterialCandidate {
+  candidate_id: string;
+  provider: string;
+  external_id: string;
+  title: string;
+  source_page_url?: string | null;
+  author?: string | null;
+  author_url?: string | null;
+  duration_seconds?: number | null;
+  width?: number | null;
+  height?: number | null;
+}
+
+export interface OnlineMaterialSearchResponse {
+  cached: boolean;
+  candidates: OnlineMaterialCandidate[];
+}
 export const PRODUCTION_MODE_VALUES = ["knowledge", "commerce", "drama"] as const;
 export type ProductionMode = (typeof PRODUCTION_MODE_VALUES)[number];
 export type MediaStrategy = "static_card" | "online_asset" | "uploaded_asset" | "text_to_image" | "image_to_image" | "text_to_video" | "image_to_video";
@@ -121,6 +146,8 @@ export interface TrendSourceCatalog {
   platform_label: string;
   primary_available: boolean;
   fallback_available: boolean;
+  enabled: boolean;
+  display_order: number;
 }
 
 export interface TrendSourceHealth {
@@ -651,6 +678,23 @@ export interface Scene {
   audio_asset_id?: string | null;
   media_asset_id?: string | null;
   rendered_segment_asset_id?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SceneGenerationRecord {
+  id: string;
+  task_id: string;
+  scene_id: string;
+  job_id?: string | null;
+  stage: "visual" | "audio" | "clip" | string;
+  status: "succeeded" | "failed" | "pending" | string;
+  asset_id?: string | null;
+  asset_url?: string | null;
+  file_path?: string | null;
+  sha256?: string | null;
+  metadata_json: Record<string, any>;
+  error_message?: string | null;
   created_at: string;
   updated_at: string;
 }

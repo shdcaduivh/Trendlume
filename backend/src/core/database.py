@@ -58,6 +58,7 @@ _REQUIRED_TABLES = {
     "workflow_step_artifacts",
     "assets",
     "scenes",
+    "scene_generation_records",
     "credentials",
     "social_accounts",
     "publishing_jobs",
@@ -153,7 +154,7 @@ async def verify_schema(database_engine: AsyncEngine | None = None) -> list[str]
             revision = connection.exec_driver_sql(
                 "SELECT version_num FROM alembic_version"
             ).scalar_one_or_none()
-            if revision != "008":
+            if revision != "009":
                 missing.append(
                     f"database revision {revision or 'none'} is outdated; run alembic upgrade head"
                 )

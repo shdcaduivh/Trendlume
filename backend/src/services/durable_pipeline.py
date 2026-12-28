@@ -32,6 +32,8 @@ from src.services.production_pipeline import BaseProductionPipeline
 from src.services.prompt_registry import prompt_selection_snapshot, prompt_version_map
 from src.services.provider_manager import ProviderManager
 from src.services.rendering_service import RenderingService
+from src.services.scene_generation_record_service import SceneGenerationRecordService
+from src.services.scene_material_recovery_service import SceneMaterialRecoveryService
 from src.services.template_catalog import template_catalog
 from src.services.workflow_execution import (
     WorkflowExecutionContext,
@@ -125,6 +127,7 @@ class DurableProductionPipeline(BaseProductionPipeline):
         self.db, self.job = session, job
         self.rendering_factory = rendering_service_factory
         self.params = job.params or {}
+        self.generation_records: SceneGenerationRecordService | None = None
 
     async def prepare_mode_pipeline(
         self,
@@ -188,7 +191,12 @@ class DurableProductionPipeline(BaseProductionPipeline):
         if self.params.get('single_step') == 'composition' and key == 'composition' and unit:
             requested_force = False
         force = force or requested_force
-        for retry in range(4):
+        # Asset actions can submit billable image/video requests.  A provider
+        # timeout does not prove the upstream did not accept the request, so
+        # never automatically submit that unit again.  Editors can use the
+        # explicit per-scene retry after checking the previous result.
+        max_attempts = 1 if key == 'assets' else 4
+        for retry in range(max_attempts):
             run = await self.runtime.begin(key, inputs, unit, dependencies, force=force)
             if run.status != 'reused':
                 await self.emit('step.started', run)
@@ -207,9 +215,19 @@ class DurableProductionPipeline(BaseProductionPipeline):
                     # retrying; the run itself is the only object needed here.
                     run = await self.db.get(WorkflowStepRunModel, run_id)
                     await self.runtime.fail(run, exc)
+                    if unit and key in {"assets", "voice", "composition"}:
+                        stage_name = {"assets": "visual", "voice": "audio", "composition": "clip"}[key]
+                        await self.generation_records.failed(
+                            task_id=self.job.task_id,
+                            scene_id=unit,
+                            job_id=self.job.id,
+                            stage=stage_name,
+                            error_message=str(exc),
+                        )
+                        await self.db.commit()
                     await self.emit('step.failed', run)
                     # Validation and damaged user inputs cannot heal through retry.
-                    if (isinstance(exc, (ValidationException, ValueError, FileNotFoundError)) and exc.__cause__ is None) or retry == 3:
+                    if (isinstance(exc, (ValidationException, ValueError, FileNotFoundError)) and exc.__cause__ is None) or retry == max_attempts - 1:
                         raise
                     await asyncio.sleep(self.retry_delays[retry])
                     continue
@@ -251,6 +269,22 @@ class DurableProductionPipeline(BaseProductionPipeline):
                 if field == 'audio_asset_id' and artifact.media_info:
                     scene.duration_seconds = artifact.media_info.get('audio_duration') or artifact.media_info.get('duration_seconds') or scene.duration_seconds
                 await self.save()
+                stage_name = {
+                    "media_asset_id": "visual",
+                    "audio_asset_id": "audio",
+                    "rendered_segment_asset_id": "clip",
+                }.get(field)
+                if stage_name:
+                    await self.generation_records.succeeded(
+                        task_id=self.job.task_id,
+                        scene_id=scene.id,
+                        job_id=self.job.id,
+                        stage=stage_name,
+                        asset=asset,
+                        sha256=artifact.sha256,
+                        metadata={"artifact_kind": artifact.kind, "source": artifact.source},
+                    )
+                    await self.save()
 
     async def finish_partial(self, task_id, result):
         """Close a single-stage job without claiming that the film is done."""
@@ -283,6 +317,7 @@ class DurableProductionPipeline(BaseProductionPipeline):
         renderer.execution_context, renderer.durable = self.context, True
         renderer.asset_service.execution_context = self.context
         self.storage = renderer.storage
+        self.generation_records = SceneGenerationRecordService(self.db, self.storage)
         self.runtime = WorkflowRuntime(
             self.db, self.storage.base_dir, self.job.id, token, self.workflow
         )
@@ -388,8 +423,12 @@ class DurableProductionPipeline(BaseProductionPipeline):
                     (item for item in dialogue if item.get('shot_id') == shot_id),
                     key=lambda item: item.get('sequence_index', 0),
                 )
+                # Speaker identity remains structured dialogue metadata.  The
+                # generic narration/display field must contain only words that
+                # may be spoken or burned into the video, never "角色名: " labels.
                 narration = '\n'.join(
-                    f"{item.get('speaker_name')}: {item.get('text')}" for item in lines
+                    str(item.get('text') or '').strip() for item in lines
+                    if str(item.get('text') or '').strip()
                 ) or str(shot.get('action') or '')
                 values = {
                     'sequence_index': index,
@@ -600,7 +639,17 @@ class DurableProductionPipeline(BaseProductionPipeline):
         # snapshots and bindings.
         task = await TaskRepository(self.db).get_by_id(task_id)
         all_scenes = await SceneRepository(self.db).list_by_task_id(task_id)
-        scenes = all_scenes
+        if not all_scenes:
+            all_scenes = await SceneMaterialRecoveryService(self.db).restore_if_missing(task)
+        skipped_scene_ids = {
+            scene.id
+            for scene in all_scenes
+            if (scene.production_metadata or {}).get('production_skip')
+        }
+        scenes = [scene for scene in all_scenes if scene.id not in skipped_scene_ids]
+        selected_scene_ids = set(self.params.get('selected_scene_ids') or [])
+        if selected_scene_ids:
+            scenes = [scene for scene in scenes if scene.id in selected_scene_ids]
         if single in {'assets', 'voice'} and self.params.get('single_unit'):
             scenes = [s for s in scenes if s.id == self.params.get('single_unit')]
         if not scenes:
@@ -754,10 +803,22 @@ class DurableProductionPipeline(BaseProductionPipeline):
                 if scene_mode == 'static':
                     return [], {'mode': scene_mode, 'strategy': media_plan.strategy.value}, None, True
                 adopted = None
-                if user_media or generated_media:
+                reusable_asset_id = None
+                if single != 'assets':
+                    reusable_asset_id = await self.generation_records.reusable_asset_id(
+                        current_scene.id, "visual"
+                    )
+                if reusable_asset_id:
+                    adopted, _ = await self.asset(reusable_asset_id)
+                elif user_media or generated_media:
                     if not existing_id:
                         raise ValidationException('手工、上传或已生成分镜缺少画面素材。')
                     adopted, _ = await self.asset(existing_id)
+                elif current_scene.media_asset_id and single != 'assets':
+                    # A cost-optimized retry has a fresh provider snapshot for
+                    # the failed unit. Existing generated media is a durable
+                    # output and must not be submitted again by a generic retry.
+                    adopted, _ = await self.asset(current_scene.media_asset_id)
                 elif locked_media:
                     raise ValidationException(
                         '商业商品镜头缺少可用的真实商品素材，请先上传或下载商品素材；不会自动重绘商品主体。'
@@ -826,6 +887,22 @@ class DurableProductionPipeline(BaseProductionPipeline):
                             'video_workflow_id': media_plan.video_workflow_id
                             or payload.get('video_workflow_id'),
                         }
+                        dialogue = list((current_scene.production_metadata or {}).get('dialogue') or [])
+                        audio_reference_paths = None
+                        if snapshot.mode == ProductionMode.DRAMA.value and dialogue:
+                            # Generate character speech first, then make the
+                            # visual provider follow that exact audio.  Do not
+                            # silently fall back to a mute visual clip.
+                            profile = snapshot.context_payload.get('project_profile') or {}
+                            await gen.generate_drama_scene_audio(
+                                current_scene.id, dialogue, list(profile.get('characters') or []),
+                            )
+                            current_scene = await SceneRepository(self.db).get_by_id(scene_id)
+                            audio_reference_paths = [
+                                str(self.storage.get_path(asset.file_path))
+                                for asset_id in (current_scene.layout_params or {}).get('dialogue_audio_asset_ids', [])
+                                for asset, _ in [await self.asset(asset_id)]
+                            ]
                         await gen.generate_scene_video(
                             current_scene.id,
                             prompt_override=self.params.get('prompt_override'),
@@ -833,6 +910,7 @@ class DurableProductionPipeline(BaseProductionPipeline):
                                 **media_plan.continuity_inputs,
                                 'reference_image_paths': reference_paths,
                             },
+                            audio_reference_paths=audio_reference_paths,
                         )
                     else:
                         gen.production_settings = {
@@ -888,6 +966,13 @@ class DurableProductionPipeline(BaseProductionPipeline):
                             raise
                 if adopted is not None:
                     asset, source = adopted, 'manual' if user_audio else 'existing'
+                elif (
+                    snapshot.mode == ProductionMode.DRAMA.value
+                    and (current_scene.production_metadata or {}).get('dialogue')
+                    and (current_scene.layout_params or {}).get('tts_mode') == 'per_character_dialogue'
+                    and current_scene.audio_asset_id
+                ):
+                    adopted, _ = await self.asset(current_scene.audio_asset_id)
                 elif render_only and single != 'voice':
                     raise ValidationException('配音缺失，请先生成配音再重新渲染。')
                 else:
@@ -920,7 +1005,13 @@ class DurableProductionPipeline(BaseProductionPipeline):
             current_scene = await SceneRepository(self.db).get_by_id(scenes[0].id)
             self.runtime_stage = 'voice'
             return await self.finish_partial(task_id, {'scene_id': current_scene.id, 'asset_id': current_scene.audio_asset_id})
-        scenes = await SceneRepository(self.db).list_by_task_id(task_id)
+        scenes = [
+            scene
+            for scene in await SceneRepository(self.db).list_by_task_id(task_id)
+            if not (scene.production_metadata or {}).get('production_skip')
+        ]
+        if selected_scene_ids:
+            scenes = [scene for scene in scenes if scene.id in selected_scene_ids]
         if single in {'assets', 'voice'} and self.params.get('single_unit'):
             scenes = [s for s in scenes if s.id == self.params.get('single_unit')]
         scene_ids = [scene.id for scene in scenes]
@@ -1001,7 +1092,11 @@ class DurableProductionPipeline(BaseProductionPipeline):
         bgm_hash = (await self.asset(bgm_id))[1] if bgm_id else None
         async def composition_action(run):
             renderer.commands = []
-            asset = await renderer.compose_task_video(self.job.task_id, bgm_asset_id=self.params.get('bgm_asset_id'))
+            asset = await renderer.compose_task_video(
+                self.job.task_id,
+                bgm_asset_id=self.params.get('bgm_asset_id'),
+                scene_ids=scene_ids,
+            )
             await self.save()
             return [ArtifactSpec(self.storage.get_path(asset.file_path), 'final_video', asset.id)], {'asset_id': asset.id,
                 'ffmpeg_commands': renderer.commands}, None, False

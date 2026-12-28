@@ -8,7 +8,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.core.exceptions import ProviderException, ValidationException
-from src.models.drama import DramaCharacterModel
+from src.models.drama import DramaCharacterModel, DramaLocationModel, DramaPropModel
+from src.models.drama_asset_candidate import DramaAssetCandidateModel
 from src.models.drama_season import DramaSeasonPlanModel, DramaSeasonScriptRunModel
 from src.models.scene import SceneModel
 from src.models.task_detail import (
@@ -229,9 +230,11 @@ class DramaScriptService:
                             "synopsis": episode.synopsis,
                             "script_text": episode.script_text,
                             "continuity_data": {
+                                **await self._episode_resource_selection(plan.project_id, episode),
                                 "core_conflict": episode.core_conflict,
                                 "opening_continuity": episode.opening_continuity,
                                 "ending_hook": episode.ending_hook,
+                                "auto_resource_selection_initialized": True,
                             },
                             "review_status": "approved",
                         },
@@ -255,6 +258,7 @@ class DramaScriptService:
         # does not create or start a media job.
         task_detail = await self.session.get(DramaTaskEpisodeModel, task_id)
         if task_detail is not None:
+            await self._initialize_episode_resource_selection(task_detail, episode)
             continuity = dict(task_detail.continuity_data or {})
             continuity.update(
                 {
@@ -333,6 +337,81 @@ class DramaScriptService:
         await self.session.flush()
         await self._sync_task_dialogue(task_id, episode)
         await self.session.commit()
+
+    async def _initialize_episode_resource_selection(self, task_detail, episode) -> None:
+        """Fill episode resource chips once from AI extraction without undoing edits.
+
+        The extraction candidate's ``episode_numbers`` is the AI's explicit
+        recognition result.  Exact name matches in the generated script are a
+        safe fallback for projects whose resources were created manually.
+        Once initialized, the marker prevents future storyboard refreshes from
+        re-selecting a resource the creator deliberately unchecked.
+        """
+        continuity = dict(task_detail.continuity_data or {})
+        if continuity.get("auto_resource_selection_initialized"):
+            return
+        selected = await self._episode_resource_selection(task_detail.project_id, episode)
+        for key, ids in selected.items():
+            existing = continuity.get(key)
+            existing_ids = existing if isinstance(existing, list) else []
+            continuity[key] = list(dict.fromkeys([*existing_ids, *ids]))
+        continuity["auto_resource_selection_initialized"] = True
+        task_detail.continuity_data = continuity
+
+    async def _episode_resource_selection(self, project_id: str, episode) -> dict[str, list[str]]:
+        """Return approved resources that AI associated with one episode."""
+        models = {
+            "character": ("character_ids", DramaCharacterModel),
+            "location": ("location_ids", DramaLocationModel),
+            "prop": ("prop_ids", DramaPropModel),
+        }
+        result = {key: [] for key, _model in models.values()}
+        resources_by_kind: dict[str, list] = {}
+        approved_ids: set[str] = set()
+        for kind, (_key, model) in models.items():
+            resources = list(
+                await self.session.scalars(
+                    select(model).where(
+                        model.project_id == project_id,
+                        model.approval_status == "approved",
+                    )
+                )
+            )
+            resources_by_kind[kind] = resources
+            approved_ids.update(resource.id for resource in resources)
+
+        candidates = list(
+            await self.session.scalars(
+                select(DramaAssetCandidateModel).where(
+                    DramaAssetCandidateModel.season_plan_id == episode.season_plan_id,
+                    DramaAssetCandidateModel.status.in_(["approved", "protected"]),
+                )
+            )
+        )
+        for candidate in candidates:
+            key_and_model = models.get(candidate.kind)
+            if key_and_model is None or candidate.linked_resource_id not in approved_ids:
+                continue
+            if episode.episode_number in (candidate.episode_numbers or []):
+                result[key_and_model[0]].append(candidate.linked_resource_id)
+
+        # Candidates are the preferred AI result.  This fallback lets an
+        # established manually-maintained library participate as well.
+        episode_text = "\n".join(
+            [
+                str(episode.synopsis or ""),
+                str(episode.script_text or ""),
+                *[str(scene) for scene in (episode.scenes or [])],
+            ]
+        )
+        for kind, (key, _model) in models.items():
+            result[key].extend(
+                resource.id
+                for resource in resources_by_kind[kind]
+                if resource.name and resource.name in episode_text
+            )
+            result[key] = list(dict.fromkeys(result[key]))
+        return result
 
     async def _sync_task_dialogue(self, task_id: str, episode) -> None:
         """Persist generated dialogue and bind it to the current character library.

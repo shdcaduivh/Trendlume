@@ -36,12 +36,27 @@ import {
 
 type PublishingTab = "jobs" | "history" | "accounts";
 
+const PLATFORM_CAPABILITIES = [
+  { key: "douyin", label: "抖音", state: "已接入", detail: "扫码绑定后可创建发布任务" },
+  { key: "bilibili", label: "哔哩哔哩", state: "待配置", detail: "填写开放平台应用和授权 UP 主凭据后启用" },
+  { key: "xiaohongshu", label: "小红书", state: "待官方能力", detail: "暂不提供非官方自动发布" },
+  { key: "youtube", label: "YouTube", state: "待 OAuth", detail: "系统设置可保存 Client ID、Secret 与回调地址" },
+  { key: "tiktok", label: "TikTok", state: "待 OAuth", detail: "待注册应用及 video.publish 审核后启用" },
+] as const;
+
 function publishStatusLabel(status: string) {
   return PUBLISH_STATUS_LABELS[status] || "待确认";
 }
 
 function platformLabel(platform: string) {
-  return platform === "douyin" ? "抖音" : platform || "抖音";
+  const labels: Record<string, string> = {
+    douyin: "抖音",
+    bilibili: "哔哩哔哩",
+    xiaohongshu: "小红书",
+    youtube: "YouTube",
+    tiktok: "TikTok",
+  };
+  return labels[platform] || platform || "未知平台";
 }
 
 export default function PublishingPage() {
@@ -59,7 +74,7 @@ export default function PublishingPage() {
 
   const { data: accounts = [], isLoading: isLoadingAccounts } = useQuery({
     queryKey: ["publishing-accounts"],
-    queryFn: () => api.listAccounts("douyin"),
+    queryFn: () => api.listAccounts(),
   });
 
   const { data: jobs = [] } = useQuery({
@@ -180,7 +195,7 @@ export default function PublishingPage() {
     <PageContainer width="wide" className="space-y-5">
       <PageHeader
         title="发布中心"
-        description="管理抖音账号授权与视频发布排期队列。"
+        description="统一查看各平台账号授权、视频发布排期与执行历史；仅已接入的平台可执行发布。"
         actions={(
           <Link href="/settings">
             <Button size="sm" variant="outline" className="gap-1.5 h-9 px-3.5 text-sm">
@@ -253,6 +268,20 @@ export default function PublishingPage() {
           </div>
         </div>
       </div>
+
+      <Card className="glass-card rounded-xl">
+        <CardContent className="p-4 sm:p-5">
+          <div className="mb-3 flex items-center gap-2"><Share2 className="h-4 w-4 text-primary" /><h2 className="font-semibold">渠道能力与配置进度</h2></div>
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+            {PLATFORM_CAPABILITIES.map((platform) => (
+              <div key={platform.key} className="rounded-lg border border-border/70 p-3">
+                <div className="flex items-center justify-between gap-2"><span className="font-medium">{platform.label}</span><span className={platform.state === "已接入" ? "text-xs text-success" : "text-xs text-muted-foreground"}>{platform.state}</span></div>
+                <p className="mt-1 text-xs leading-5 text-muted-foreground">{platform.detail}</p>
+              </div>
+            ))}
+          </div>
+        </CardContent>
+      </Card>
 
       <Tabs
         value={activeTab}

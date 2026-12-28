@@ -65,12 +65,14 @@ function referenceAssetIdOf(item: DramaResource) {
 }
 
 function voiceProfileOf(item: DramaResource) {
-  if (!("appearance_rules" in item)) return { voiceId: "", speed: "1", delivery: "" };
+  if (!("appearance_rules" in item)) return { voiceId: "", speed: "1", delivery: "", emotion: "", emotionScale: "4" };
   const profile = item.appearance_rules?.voice_profile;
   return {
     voiceId: String(item.voice_id || profile?.voice_id || ""),
     speed: String(profile?.speed ?? 1),
     delivery: String(profile?.delivery || ""),
+    emotion: String(profile?.emotion || ""),
+    emotionScale: String(profile?.emotion_scale ?? 4),
   };
 }
 
@@ -101,6 +103,8 @@ export function DramaResourceWorkspace({ projectId }: { projectId: string }) {
   const [isCustomVoice, setIsCustomVoice] = React.useState(false);
   const [voiceSpeed, setVoiceSpeed] = React.useState("1");
   const [voiceDelivery, setVoiceDelivery] = React.useState("");
+  const [voiceEmotion, setVoiceEmotion] = React.useState("");
+  const [voiceEmotionScale, setVoiceEmotionScale] = React.useState("4");
   const [identityAnchor, setIdentityAnchor] = React.useState("");
   const [ageStage, setAgeStage] = React.useState("");
   const [referenceAssetId, setReferenceAssetId] = React.useState("");
@@ -217,6 +221,8 @@ export function DramaResourceWorkspace({ projectId }: { projectId: string }) {
                 voice_id: voiceId.trim() || null,
                 speed: Number(voiceSpeed) || 1,
                 delivery: voiceDelivery.trim(),
+                emotion: voiceEmotion || null,
+                emotion_scale: Number(voiceEmotionScale) || 4,
               },
             },
             wardrobe_rules: { notes: wardrobeNotes.trim() },
@@ -342,11 +348,13 @@ export function DramaResourceWorkspace({ projectId }: { projectId: string }) {
     setDescription(item ? descriptionOf(item) : "");
     setContinuityNotes(item ? notesOf(item) : "");
     setWardrobeNotes(item && "wardrobe_rules" in item ? String(item.wardrobe_rules?.notes || "") : "");
-    const voiceProfile = item ? voiceProfileOf(item) : { voiceId: "", speed: "1", delivery: "" };
+    const voiceProfile = item ? voiceProfileOf(item) : { voiceId: "", speed: "1", delivery: "", emotion: "", emotionScale: "4" };
     setVoiceId(voiceProfile.voiceId);
     setIsCustomVoice(Boolean(voiceProfile.voiceId) && !(voices.data || []).some((voice) => voice.id === voiceProfile.voiceId));
     setVoiceSpeed(voiceProfile.speed);
     setVoiceDelivery(voiceProfile.delivery);
+    setVoiceEmotion(voiceProfile.emotion);
+    setVoiceEmotionScale(voiceProfile.emotionScale);
     const characterContinuity = item ? characterContinuityOf(item) : { identityAnchor: "", ageStage: "" };
     setIdentityAnchor(characterContinuity.identityAnchor);
     setAgeStage(characterContinuity.ageStage);
@@ -566,6 +574,16 @@ export function DramaResourceWorkspace({ projectId }: { projectId: string }) {
               <label className="block space-y-1.5 text-sm font-medium"><span>语速</span><Input type="number" min="0.5" max="2" step="0.05" value={voiceSpeed} onChange={(event) => setVoiceSpeed(event.target.value)} /></label>
               <label className="block space-y-1.5 text-sm font-medium"><span>角色声线说明</span><Input value={voiceDelivery} onChange={(event) => setVoiceDelivery(event.target.value)} placeholder="例如：沉稳、低声、克制" /></label>
             </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block space-y-1.5 text-sm font-medium"><span>情感偏好</span><Select value={voiceEmotion} onChange={(event) => setVoiceEmotion(event.target.value)}>
+                <option value="">不指定（按台词与声线）</option>
+                <option value="happy">愉悦</option><option value="sad">悲伤</option><option value="angry">愤怒</option>
+                <option value="surprised">惊讶</option><option value="fear">恐惧</option><option value="excited">兴奋</option>
+                <option value="depressed">低落</option><option value="coldness">冷静</option>
+              </Select></label>
+              <label className="block space-y-1.5 text-sm font-medium"><span>情感强度（1–5）</span><Input type="number" min="1" max="5" step="1" value={voiceEmotionScale} onChange={(event) => setVoiceEmotionScale(event.target.value)} disabled={!voiceEmotion} /></label>
+            </div>
+            <p className="text-xs leading-5 text-muted-foreground">情感参数由豆包语音支持；其他语音服务会保留角色音色与语速，并在生产日志中标注未应用原因。</p>
           </div>}
         </div>
         <DialogFooter>

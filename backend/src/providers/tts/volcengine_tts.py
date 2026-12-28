@@ -88,7 +88,15 @@ class VolcengineTTSProvider:
             return str(payload.get("message") or payload.get("detail") or payload)
         return str(payload)
 
-    def _payload(self, text: str, voice_id: str, speed: float | None) -> dict:
+    def _payload(
+        self,
+        text: str,
+        voice_id: str,
+        speed: float | None,
+        *,
+        emotion: str | None = None,
+        emotion_scale: int | None = None,
+    ) -> dict:
         speed_ratio = self.normalize_speed_ratio(
             self.default_speed_ratio if speed is None else speed
         )
@@ -105,6 +113,14 @@ class VolcengineTTSProvider:
         }
         if self.model:
             req_params["model"] = self.model
+        normalized_emotion = str(emotion or "").strip()
+        if normalized_emotion:
+            try:
+                normalized_scale = int(emotion_scale if emotion_scale is not None else 4)
+            except (TypeError, ValueError):
+                normalized_scale = 4
+            req_params["audio_params"]["emotion"] = normalized_emotion
+            req_params["audio_params"]["emotion_scale"] = min(5, max(1, normalized_scale))
         return {
             "user": {"uid": "trendlume"},
             "req_params": req_params,
@@ -180,6 +196,9 @@ class VolcengineTTSProvider:
         text: str,
         voice_id: str | None = None,
         speed: float | None = None,
+        *,
+        emotion: str | None = None,
+        emotion_scale: int | None = None,
     ) -> TTSResult:
         if not self.api_key:
             raise ProviderException(self.name, "豆包语音未配置 X-Api-Key。")
@@ -187,7 +206,13 @@ class VolcengineTTSProvider:
             raise ProviderException(self.name, "语音合成文本不能为空。")
 
         request_id = str(uuid.uuid4())
-        payload = self._payload(text, voice_id or self.default_voice, speed)
+        payload = self._payload(
+            text,
+            voice_id or self.default_voice,
+            speed,
+            emotion=emotion,
+            emotion_scale=emotion_scale,
+        )
         audio_chunks: list[bytes] = []
         duration_seconds = 0.0
         finished = False

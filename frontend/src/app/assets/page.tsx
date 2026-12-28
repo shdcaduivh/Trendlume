@@ -13,6 +13,7 @@ import {
   Music,
   Pause,
   Play,
+  Search,
   Tag,
   Trash2,
   Upload,
@@ -31,7 +32,7 @@ import { PageContainer, PageHeader } from "@/components/ui/page-shell";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/components/ui/toast";
 import { formatBytes, isBgmAsset, safePexelsPageUrl } from "@/lib/utils";
-import { AssetType, Asset } from "@/lib/types";
+import { AssetType, Asset, OnlineMaterialCandidate } from "@/lib/types";
 import { ASSET_TYPE_LABELS } from "@/lib/ui-constants";
 
 const assetFilters = [
@@ -55,6 +56,9 @@ export default function AssetsPage() {
   const [tagsInput, setTagsInput] = React.useState("");
   const [previewAsset, setPreviewAsset] = React.useState<Asset | null>(null);
   const [playingAssetId, setPlayingAssetId] = React.useState<string | null>(null);
+  const [stockQuery, setStockQuery] = React.useState("");
+  const [stockCandidates, setStockCandidates] = React.useState<OnlineMaterialCandidate[]>([]);
+  const [stockPreview, setStockPreview] = React.useState<OnlineMaterialCandidate | null>(null);
   const audioRef = React.useRef<HTMLAudioElement | null>(null);
 
   React.useEffect(() => {
@@ -147,6 +151,33 @@ export default function AssetsPage() {
       toast("素材压缩包已开始下载。", "success");
     },
     onError: (error: any) => toast(`下载素材失败：${error?.message || "请稍后重试"}`, "error"),
+  });
+
+  const searchStockMutation = useMutation({
+    mutationFn: () => api.searchOnlineMaterials({
+      project_id: selectedProject,
+      keyword: stockQuery,
+      aspect_ratio: (projects.find((project) => project.id === selectedProject)?.aspect_ratio || "9:16") as "9:16" | "16:9" | "1:1",
+      limit: 12,
+    }),
+    onSuccess: (result) => {
+      setStockCandidates(result.candidates);
+      toast(result.candidates.length ? `找到 ${result.candidates.length} 条可预览素材。` : "未找到匹配素材。", result.candidates.length ? "success" : "warning");
+    },
+    onError: (error: Error) => toast(`素材库搜索失败：${error.message}`, "error"),
+  });
+
+  const importStockMutation = useMutation({
+    mutationFn: (candidate: OnlineMaterialCandidate) => api.importOnlineMaterial({
+      project_id: selectedProject,
+      candidate_id: candidate.candidate_id,
+      aspect_ratio: (projects.find((project) => project.id === selectedProject)?.aspect_ratio || "9:16") as "9:16" | "16:9" | "1:1",
+    }),
+    onSuccess: (result) => {
+      queryClient.invalidateQueries({ queryKey: ["assets"] });
+      toast(result.reused ? "已复用项目中的同一素材。" : "素材已导入当前项目。", "success");
+    },
+    onError: (error: Error) => toast(`导入素材失败：${error.message}`, "error"),
   });
 
   const filteredAssets = React.useMemo(() => {
@@ -291,6 +322,50 @@ export default function AssetsPage() {
           </TabsList>
         </Tabs>
       </div>
+
+      <Card className="p-4 space-y-3">
+        <div>
+          <h2 className="text-base font-semibold">在线素材库视频</h2>
+          <p className="mt-1 text-sm text-muted-foreground">先在线播放预览；只有点击“导入素材”才会下载、写入项目素材库。</p>
+        </div>
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <SearchInput
+            value={stockQuery}
+            onChange={(event) => setStockQuery(event.target.value)}
+            onClear={() => setStockQuery("")}
+            placeholder="例如：城市夜景、咖啡制作、产品开箱"
+            className="h-9 flex-1"
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && selectedProject && stockQuery.trim()) searchStockMutation.mutate();
+            }}
+          />
+          <Button
+            type="button"
+            variant="outline"
+            disabled={!selectedProject || !stockQuery.trim() || searchStockMutation.isPending}
+            onClick={() => searchStockMutation.mutate()}
+          >
+            {searchStockMutation.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Search className="mr-2 h-4 w-4" />}
+            搜索可预览视频
+          </Button>
+        </div>
+        {!selectedProject && <p className="text-xs text-amber-700">请先在上方选择项目空间，预览和导入都会受项目归属约束。</p>}
+        {stockCandidates.length > 0 && (
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {stockCandidates.map((candidate) => (
+              <div key={candidate.candidate_id} className="rounded-lg border p-3 text-sm">
+                <p className="font-medium line-clamp-2">{candidate.title || "未命名视频"}</p>
+                <p className="mt-1 text-xs text-muted-foreground">{candidate.provider} · {candidate.duration_seconds ? `${candidate.duration_seconds}s` : "时长未知"}{candidate.width && candidate.height ? ` · ${candidate.width}×${candidate.height}` : ""}</p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <Button size="sm" variant="outline" onClick={() => setStockPreview(candidate)}><Eye className="mr-1.5 h-3.5 w-3.5" />预览</Button>
+                  <Button size="sm" disabled={importStockMutation.isPending} onClick={() => importStockMutation.mutate(candidate)}><Download className="mr-1.5 h-3.5 w-3.5" />导入素材</Button>
+                  {candidate.source_page_url && <a className="inline-flex items-center text-xs text-primary hover:underline" href={candidate.source_page_url} target="_blank" rel="noreferrer"><ExternalLink className="mr-1 h-3.5 w-3.5" />来源</a>}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
 
       {assets.length > 0 && (
         <div className="flex flex-col gap-2.5 rounded-xl glass-panel p-3 sm:px-4 sm:flex-row sm:items-center sm:justify-between shadow-glass">
@@ -557,6 +632,31 @@ export default function AssetsPage() {
             保存标签
           </Button>
         </DialogFooter>
+      </Dialog>
+
+      <Dialog open={Boolean(stockPreview)} onOpenChange={(open) => !open && setStockPreview(null)} className="max-w-4xl">
+        <DialogHeader>
+          <DialogTitle>{stockPreview?.title || "在线素材预览"}</DialogTitle>
+          <DialogDescription>预览不会下载或保存到项目；确认可用后再导入。</DialogDescription>
+        </DialogHeader>
+        {stockPreview && selectedProject && (
+          <div className="space-y-3">
+            <video
+              src={api.onlineMaterialPreviewUrl({
+                projectId: selectedProject,
+                candidateId: stockPreview.candidate_id,
+                aspectRatio: (projects.find((project) => project.id === selectedProject)?.aspect_ratio || "9:16") as "9:16" | "16:9" | "1:1",
+              })}
+              controls
+              autoPlay
+              className="max-h-[560px] w-full rounded-lg bg-black"
+            />
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setStockPreview(null)}>关闭</Button>
+              <Button disabled={importStockMutation.isPending} onClick={() => importStockMutation.mutate(stockPreview)}><Download className="mr-2 h-4 w-4" />导入此素材</Button>
+            </DialogFooter>
+          </div>
+        )}
       </Dialog>
 
       {/* Lightbox / Asset Preview Modal */}

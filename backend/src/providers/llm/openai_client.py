@@ -32,6 +32,8 @@ def infer_provider_name(
         return "cloudflare"
     if "api.deepseek.com" in endpoint or "deepseek" in endpoint:
         return "deepseek"
+    if "api.minimax.io" in endpoint or "minimax" in endpoint:
+        return "minimax"
     if (
         "api.z.ai" in endpoint
         or "bigmodel.cn" in endpoint
@@ -120,6 +122,7 @@ def resolve_thinking_controls(
 
     is_cloudflare = normalized_provider == "cloudflare" or "api.cloudflare.com" in normalized_url
     is_deepseek = normalized_provider == "deepseek" or "api.deepseek.com" in normalized_url
+    is_minimax = normalized_provider in {"minimax", "minimaxai"} or "api.minimax.io" in normalized_url
     is_zai = normalized_provider in {"zai", "z.ai", "zhipu", "zhipuai"} or any(
         marker in normalized_url for marker in ("api.z.ai", "bigmodel.cn")
     )
@@ -143,6 +146,16 @@ def resolve_thinking_controls(
             "cloudflare_disabled",
             None,
         )
+
+    if is_minimax:
+        if "minimax-m3.1-flash" in normalized_model:
+            return (
+                {},
+                "minimax_adaptive_required",
+                "MiniMax-M3.1-Flash 不支持关闭 thinking，已保留厂商默认 adaptive thinking。",
+            )
+        if "minimax-m3" in normalized_model:
+            return {"thinking": {"type": "disabled"}}, "minimax_thinking_disabled", None
 
     if is_deepseek or is_zai:
         return {"thinking": {"type": "disabled"}}, "thinking_disabled", None

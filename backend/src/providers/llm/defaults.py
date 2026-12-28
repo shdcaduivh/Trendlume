@@ -6,11 +6,13 @@ DEFAULT_OPENAI_MODEL: Final = "gpt-5.6-luna"
 
 DEFAULT_LLM_MODELS: Final[dict[str, str]] = {
     "deepseek": "deepseek-v4-flash",
+    "minimax": "MiniMax-M3",
     "openai": DEFAULT_OPENAI_MODEL,
     "claude": "claude-sonnet-5",
     "anthropic": "claude-sonnet-5",
     "cloudflare": "@cf/openai/gpt-oss-120b",
     "ollama": "qwen3:8b",
+    "zhipu": "glm-5.3-flash",
     "custom": DEFAULT_OPENAI_MODEL,
     "custom_llm": DEFAULT_OPENAI_MODEL,
 }

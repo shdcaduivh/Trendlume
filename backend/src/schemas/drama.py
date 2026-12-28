@@ -64,6 +64,7 @@ class DramaReferenceImageGenerateRequest(BaseModel):
     resource_ids: list[str] = Field(default_factory=list, max_length=100)
     overwrite: bool = False
     style_preset: str = Field(default="cinematic", max_length=80)
+    provider: Literal["configured", "codex"] = "configured"
 
 
 class DramaReferenceImageGenerateResult(BaseModel):

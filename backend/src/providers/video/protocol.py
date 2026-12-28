@@ -27,6 +27,7 @@ class VideoProvider(Protocol):
         height: int | None = None,
         last_frame_url: str | None = None,
         reference_image_urls: list[str] | None = None,
+        audio_urls: list[str] | None = None,
     ) -> VideoResult:
         """Generate animated video segment for a scene"""
         ...

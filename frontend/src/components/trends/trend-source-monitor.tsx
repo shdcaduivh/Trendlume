@@ -1,7 +1,8 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
-import { Activity, Loader2, RefreshCw, WifiOff } from "lucide-react";
+import * as React from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Activity, ChevronDown, ChevronUp, Loader2, RefreshCw, WifiOff } from "lucide-react";
 import type { TrendRun, TrendSourceCatalog } from "@/lib/types";
 import { api } from "@/lib/api-client";
 import { Button } from "@/components/ui/button";
@@ -64,6 +65,9 @@ export function TrendSourceMonitorCard({
   onRefresh,
   isRefreshing,
 }: TrendSourceMonitorCardProps) {
+  const queryClient = useQueryClient();
+  const [draft, setDraft] = React.useState<TrendSourceCatalog[]>([]);
+  const [saveError, setSaveError] = React.useState<string | null>(null);
 
   const sourcesQuery = useQuery<TrendSourceCatalog[]>({
     queryKey: ["trend-sources"],
@@ -75,6 +79,35 @@ export function TrendSourceMonitorCard({
   });
 
   const catalog = sourcesQuery.data || [];
+  React.useEffect(() => {
+    if (!sourcesQuery.data) return;
+    setDraft(sourcesQuery.data.map((source) => ({ ...source })));
+  }, [sourcesQuery.data]);
+
+  const saveMutation = useMutation({
+    mutationFn: () => api.updateTrendSources(draft.map((source, index) => ({
+      source_key: source.source_key,
+      enabled: source.enabled,
+      display_order: index,
+    }))),
+    onSuccess: async () => {
+      setSaveError(null);
+      await queryClient.invalidateQueries({ queryKey: ["trend-sources"] });
+    },
+    onError: (error) => {
+      setSaveError(error instanceof Error ? error.message : "保存来源配置失败，请稍后重试。");
+    },
+  });
+
+  const move = (index: number, direction: -1 | 1) => {
+    const target = index + direction;
+    if (target < 0 || target >= draft.length) return;
+    setDraft((current) => {
+      const next = [...current];
+      [next[index], next[target]] = [next[target], next[index]];
+      return next;
+    });
+  };
   const latestRun = runsQuery.data?.[0];
   const latestSources = new Map((latestRun?.sources || []).map((source) => [source.source_key, source]));
   const isLoading = sourcesQuery.isLoading || runsQuery.isLoading;
@@ -141,8 +174,8 @@ export function TrendSourceMonitorCard({
                         {source.platform_label}
                       </span>
                       <StatusBadge
-                        label={health ? runStatusLabel(health.status) : "未执行"}
-                        tone={runStatusTone(health?.status)}
+                        label={source.enabled ? (health ? runStatusLabel(health.status) : "未执行") : "已停用"}
+                        tone={source.enabled ? runStatusTone(health?.status) : "neutral"}
                         showDot={false}
                         className="text-[11px]"
                       />
@@ -162,6 +195,41 @@ export function TrendSourceMonitorCard({
                 </div>
               );
             })}
+          </div>
+        )}
+
+        {!isLoading && draft.length > 0 && (
+          <div className="rounded-xl border border-border/70 p-3 space-y-2.5">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-sm font-medium">来源目录</p>
+                <p className="text-xs text-muted-foreground">仅可启停系统登记来源；保存后手动刷新和订阅会使用相同配置。</p>
+              </div>
+              <Button size="sm" onClick={() => saveMutation.mutate()} disabled={saveMutation.isPending}>
+                {saveMutation.isPending && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                保存配置
+              </Button>
+            </div>
+            {saveError && <p role="alert" className="rounded-md bg-destructive/10 p-2 text-xs text-destructive">{saveError}</p>}
+            <div className="space-y-1.5">
+              {draft.map((source, index) => (
+                <div key={source.source_key} className="flex items-center gap-2 rounded-lg bg-secondary/30 px-2.5 py-2">
+                  <input
+                    id={`trend-source-${source.source_key}`}
+                    type="checkbox"
+                    checked={source.enabled}
+                    onChange={(event) => setDraft((current) => current.map((item) => item.source_key === source.source_key ? { ...item, enabled: event.target.checked } : item))}
+                    disabled={saveMutation.isPending}
+                    className="h-4 w-4 accent-primary"
+                  />
+                  <label htmlFor={`trend-source-${source.source_key}`} className="min-w-0 flex-1 cursor-pointer text-sm">
+                    {source.platform_label} <span className="text-xs text-muted-foreground">{source.enabled ? "已启用" : "已停用"}</span>
+                  </label>
+                  <Button aria-label={`上移 ${source.platform_label}`} size="icon-sm" variant="ghost" onClick={() => move(index, -1)} disabled={saveMutation.isPending || index === 0}><ChevronUp className="h-4 w-4" /></Button>
+                  <Button aria-label={`下移 ${source.platform_label}`} size="icon-sm" variant="ghost" onClick={() => move(index, 1)} disabled={saveMutation.isPending || index === draft.length - 1}><ChevronDown className="h-4 w-4" /></Button>
+                </div>
+              ))}
+            </div>
           </div>
         )}
 

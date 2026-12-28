@@ -29,6 +29,7 @@ from src.schemas.trend import (
 )
 from src.services.trend_common import as_utc, clean_terms
 from src.services.trend_service import TrendService, build_trend_run_response
+from src.services.trend_source_directory import TrendSourceDirectoryService
 from src.services.trend_sources import TrendSourceAdapter, default_trend_source_adapters
 
 FREQUENCY_MINUTES = {"15m": 15, "1h": 60, "6h": 360, "24h": 1440}
@@ -452,7 +453,9 @@ class TrendScheduler:
                 current = await session.get(TrendSubscriptionModel, subscription_id)
                 if current is None:
                     raise NotFoundException("Trend subscription", subscription_id)
-                adapters = self.registry.resolve(current.source_keys or [], current.platforms or [])
+                adapters = await TrendSourceDirectoryService(
+                    session, self.registry
+                ).resolve_adapters(current.source_keys or [], current.platforms or [])
                 # Commit a running TrendRun before any network-bound source
                 # request.  If the process dies while an adapter is waiting,
                 # restart recovery can mark this exact run stale instead of

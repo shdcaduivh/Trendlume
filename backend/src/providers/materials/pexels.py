@@ -156,3 +156,25 @@ class PexelsVideoProvider(StockVideoProvider):
             f"pexels-{external_id}.mp4",
         )
         return download
+
+    async def preview_url(self, external_id: str, aspect_ratio: str = "9:16") -> str:
+        """Resolve a playable rendition without writing an asset to storage."""
+        external_id = str(external_id).strip()
+        if not external_id or not external_id.isdigit():
+            raise ProviderException(self.name, "缺少 Pexels 素材 ID。")
+        renditions = self._renditions.get(external_id)
+        if not renditions:
+            body = await self.get_json(f"{self.VIDEO_DETAIL_URL}/{external_id}", headers=self.headers)
+            renditions = body.get("video_files") or []
+            self._renditions[external_id] = list(renditions)
+        target_size = self._preferred_sizes.get(external_id)
+        rendition = self.pick_rendition(
+            renditions,
+            aspect_ratio,
+            min_short_edge=self.min_short_edge,
+            target_width=target_size[0] if target_size else None,
+            target_height=target_size[1] if target_size else None,
+        )
+        if not rendition:
+            raise ProviderException(self.name, "Pexels 未返回可播放的 MP4 预览。")
+        return self._allow_download_url(str(rendition.get("link") or ""))

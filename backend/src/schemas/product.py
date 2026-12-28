@@ -58,6 +58,26 @@ class ProductAssetResponse(BaseModel):
     asset: AssetResponse | None = None
 
 
+class ProductImageGenerateRequest(BaseModel):
+    """An explicit, billable request for commerce imagery."""
+
+    kind: Literal["main", "detail"]
+    count: int = Field(default=1, ge=1, le=4)
+
+    @model_validator(mode="after")
+    def validate_count(self) -> ProductImageGenerateRequest:
+        if self.kind == "main" and self.count != 1:
+            raise ValueError("商品主图每次只能生成 1 张，请单次确认后再生成。")
+        return self
+
+
+class ProductImageGenerateResult(BaseModel):
+    role: Literal["main_image", "detail_image"]
+    status: Literal["generated", "failed"]
+    asset: AssetResponse | None = None
+    error: str | None = None
+
+
 class ProductClaimInput(BaseModel):
     text: str = Field(min_length=1, max_length=1000)
     claim_type: ClaimType = "selling_point"

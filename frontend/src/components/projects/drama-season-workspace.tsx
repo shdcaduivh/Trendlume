@@ -34,6 +34,10 @@ export function DramaSeasonWorkspace({ projectId }: { projectId: string }) {
   const [draftOpeningContinuity, setDraftOpeningContinuity] = React.useState("");
   const [impactMessage, setImpactMessage] = React.useState("");
   const [exceptionReason, setExceptionReason] = React.useState("");
+  const [selectedCandidateIds, setSelectedCandidateIds] = React.useState<Set<string>>(new Set());
+  const safeEpisodeDuration = Number.isFinite(episodeDuration) && episodeDuration >= 15
+    ? episodeDuration
+    : 90;
   const planQuery = useQuery({
     queryKey: ["drama-season-plan", projectId],
     queryFn: () => api.getDramaSeasonPlan(projectId),
@@ -45,7 +49,7 @@ export function DramaSeasonWorkspace({ projectId }: { projectId: string }) {
         premise: premise.trim(),
         genre: genre.trim(),
         episode_count: episodeCount,
-        episode_duration_seconds: episodeDuration,
+        episode_duration_seconds: safeEpisodeDuration,
       });
       return api.runDramaSeasonAutomation(projectId, plan.id);
     },
@@ -60,7 +64,7 @@ export function DramaSeasonWorkspace({ projectId }: { projectId: string }) {
       topic: topic.trim(),
       genre: genre.trim(),
       episode_count: episodeCount,
-      episode_duration_seconds: episodeDuration,
+      episode_duration_seconds: safeEpisodeDuration,
     }),
     onSuccess: (draft) => {
       setPremise(draft.premise);
@@ -104,6 +108,30 @@ export function DramaSeasonWorkspace({ projectId }: { projectId: string }) {
       queryClient.invalidateQueries({ queryKey: ["drama-characters", projectId] });
       queryClient.invalidateQueries({ queryKey: ["drama-locations", projectId] });
       queryClient.invalidateQueries({ queryKey: ["drama-props", projectId] });
+    },
+    onError: (error: Error) => toast(error.message, "error"),
+  });
+  const saveSelectedCandidatesMutation = useMutation({
+    mutationFn: async (candidateIds: string[]) => {
+      const results = await Promise.allSettled(
+        candidateIds.map((candidateId) => api.saveDramaAssetCandidate(projectId, planQuery.data!.id, candidateId)),
+      );
+      const failed = results.filter((result) => result.status === "rejected");
+      if (failed.length) {
+        const first = failed[0] as PromiseRejectedResult;
+        throw new Error(`已保存 ${results.length - failed.length} 项；${failed.length} 项失败：${first.reason?.message || "请稍后重试"}`);
+      }
+      return results.length;
+    },
+    onSuccess: async (count) => {
+      setSelectedCandidateIds(new Set());
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["drama-asset-candidates", projectId] }),
+        queryClient.invalidateQueries({ queryKey: ["drama-characters", projectId] }),
+        queryClient.invalidateQueries({ queryKey: ["drama-locations", projectId] }),
+        queryClient.invalidateQueries({ queryKey: ["drama-props", projectId] }),
+      ]);
+      toast(`已批量保存 ${count} 项待审批资源。`, "success");
     },
     onError: (error: Error) => toast(error.message, "error"),
   });
@@ -203,7 +231,7 @@ export function DramaSeasonWorkspace({ projectId }: { projectId: string }) {
         <label className="block space-y-1.5 text-sm font-medium"><span>题材（可选）</span><Input value={genre} onChange={(event) => setGenre(event.target.value)} placeholder="例如：都市悬疑" /></label>
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="block space-y-1.5 text-sm font-medium"><span>目标集数</span><Input type="number" min={1} max={100} value={episodeCount} onChange={(event) => setEpisodeCount(Number(event.target.value))} /></label>
-          <label className="block space-y-1.5 text-sm font-medium"><span>单集时长（秒）</span><Input type="number" min={15} max={3600} value={episodeDuration} onChange={(event) => setEpisodeDuration(Number(event.target.value))} /></label>
+          <label className="block space-y-1.5 text-sm font-medium"><span>单集时长（秒）</span><Input type="number" min={15} max={3600} value={episodeDuration || ""} onChange={(event) => setEpisodeDuration(event.target.value === "" ? 0 : Number(event.target.value))} onBlur={() => setEpisodeDuration(safeEpisodeDuration)} /></label>
         </div>
         <div className="rounded-xl border border-dashed border-primary/35 bg-primary/5 p-3"><div className="flex flex-wrap items-center justify-between gap-3"><p className="text-sm leading-5 text-muted-foreground">AI 只会生成一份可编辑剧情设想，不会保存计划或启动剧本、素材、媒体生产。</p><Button type="button" variant="outline" className="gap-2" disabled={premiseDraftMutation.isPending} onClick={() => premiseDraftMutation.mutate()}><Sparkles aria-hidden="true" className="h-4 w-4" />{premiseDraftMutation.isPending ? "生成剧情设想中…" : "AI 生成剧情设想"}</Button></div></div>
         <label className="block space-y-1.5 text-sm font-medium"><span>剧情设想</span><Textarea value={premise} onChange={(event) => setPremise(event.target.value)} rows={5} placeholder="主角是谁、想达成什么、会遇到什么阻碍？" /></label>
@@ -228,7 +256,16 @@ export function DramaSeasonWorkspace({ projectId }: { projectId: string }) {
     {qualityQuery.data?.ready_for_delivery && <p className="rounded-md border border-green-200 bg-green-50 p-3 text-sm text-green-900">交付检查通过，可进入生产或交付。</p>}
     {qualityQuery.data?.issues.map((issue) => { const match = /^第 (\d+) 集缺少上一集结尾钩子的剧情承接$/.exec(issue); return match ? <div key={issue} className="flex flex-wrap gap-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm"><span>{issue}</span><Input className="max-w-xs" value={exceptionReason} onChange={(event) => setExceptionReason(event.target.value)} placeholder="填写确认例外的原因" /><Button size="sm" disabled={!exceptionReason.trim() || createExceptionMutation.isPending} onClick={() => createExceptionMutation.mutate(Number(match[1]))}>确认例外</Button></div> : null; })}
     {exceptionsQuery.data?.length ? <p className="text-xs text-muted-foreground">已确认连续性例外：{exceptionsQuery.data.map((item) => `第 ${item.episode_numbers.join("、")} 集（${item.reason}）`).join("；")}</p> : null}
-    {candidatesQuery.data?.length ? <Card><CardHeader><CardTitle>连续性资产候选</CardTitle></CardHeader><CardContent className="space-y-3"><p className="text-sm text-muted-foreground">AI 仅根据已确认剧本生成候选，不会自动写入资料库。请逐项核对后保存；保存的资源仍为待审批，已审批资源不会被覆盖。</p><ul className="space-y-2 text-sm">{candidatesQuery.data.map((candidate) => <li key={candidate.id} className="rounded border p-3"><div className="flex flex-wrap items-center justify-between gap-2"><div><span className="font-medium">{candidate.kind === "character" ? "人物" : candidate.kind === "location" ? "地点" : "道具"} · {candidate.name}</span><span className="ml-2 text-muted-foreground">第 {candidate.episode_numbers.join("、")} 集 · {candidate.status === "protected" ? "已审批资源保护" : candidate.status === "approved" ? "已审批" : candidate.status === "pending_approval" ? "已保存，待审批" : "待人工确认"}</span></div>{candidate.status === "draft" && <Button size="sm" disabled={saveCandidateMutation.isPending} onClick={() => saveCandidateMutation.mutate(candidate.id)}>保存为待审批资源</Button>}</div><p className="mt-1 text-muted-foreground">{candidate.description}</p><p className="mt-1 text-xs text-muted-foreground">证据：{candidate.evidence.join("；") || "无"}</p></li>)}</ul></CardContent></Card> : null}
+    {candidatesQuery.data?.length ? (() => {
+      const drafts = candidatesQuery.data.filter((candidate) => candidate.status === "draft");
+      const allDraftsSelected = drafts.length > 0 && drafts.every((candidate) => selectedCandidateIds.has(candidate.id));
+      const toggleCandidate = (candidateId: string) => setSelectedCandidateIds((current) => {
+        const next = new Set(current);
+        next.has(candidateId) ? next.delete(candidateId) : next.add(candidateId);
+        return next;
+      });
+      return <Card><CardHeader><CardTitle>连续性资产候选</CardTitle></CardHeader><CardContent className="space-y-3"><p className="text-sm text-muted-foreground">AI 仅根据已确认剧本生成候选，不会自动写入资料库。批量保存的资源仍为待审批，已审批资源不会被覆盖。</p>{drafts.length ? <div className="flex flex-wrap items-center gap-2 rounded border bg-muted/30 p-2"><label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={allDraftsSelected} onChange={() => setSelectedCandidateIds(allDraftsSelected ? new Set() : new Set(drafts.map((candidate) => candidate.id)))} />全选待确认项</label><Button size="sm" disabled={!selectedCandidateIds.size || saveSelectedCandidatesMutation.isPending} onClick={() => saveSelectedCandidatesMutation.mutate([...selectedCandidateIds])}>{saveSelectedCandidatesMutation.isPending ? "批量保存中…" : `批量保存为待审批资源（${selectedCandidateIds.size}）`}</Button></div> : null}<ul className="space-y-2 text-sm">{candidatesQuery.data.map((candidate) => <li key={candidate.id} className="rounded border p-3"><div className="flex flex-wrap items-center justify-between gap-2"><div className="flex items-center gap-2">{candidate.status === "draft" ? <input aria-label={`选择${candidate.name}`} type="checkbox" checked={selectedCandidateIds.has(candidate.id)} onChange={() => toggleCandidate(candidate.id)} /> : null}<div><span className="font-medium">{candidate.kind === "character" ? "人物" : candidate.kind === "location" ? "地点" : "道具"} · {candidate.name}</span><span className="ml-2 text-muted-foreground">第 {candidate.episode_numbers.join("、")} 集 · {candidate.status === "protected" ? "已审批资源保护" : candidate.status === "approved" ? "已审批" : candidate.status === "pending_approval" ? "已保存，待审批" : "待人工确认"}</span></div></div>{candidate.status === "draft" && <Button size="sm" disabled={saveCandidateMutation.isPending || saveSelectedCandidatesMutation.isPending} onClick={() => saveCandidateMutation.mutate(candidate.id)}>保存为待审批资源</Button>}</div><p className="mt-1 text-muted-foreground">{candidate.description}</p><p className="mt-1 text-xs text-muted-foreground">证据：{candidate.evidence.join("；") || "无"}</p></li>)}</ul></CardContent></Card>;
+    })() : null}
     {productionTasksQuery.data?.filter((task) => task.detail.type === "drama").length ? <Card><CardHeader><CardTitle>分集生产队列</CardTitle></CardHeader><CardContent className="space-y-2 text-sm text-muted-foreground"><p>每集均需由用户明确点击“生成本集”；不会批量入队。失败、取消或已完成的集数，可由用户选择重新生成。</p><ul className="space-y-1">{productionTasksQuery.data.filter((task) => task.detail.type === "drama").sort((left, right) => Number(left.detail.episode_number) - Number(right.detail.episode_number)).map((task) => { const episode = plan.episodes.find((item) => item.episode_number === Number(task.detail.episode_number)); const active = task.latest_job && ["queued", "running", "retrying"].includes(task.latest_job.status); const restart = Boolean(task.latest_job && ["failed", "cancelled", "completed"].includes(task.latest_job.status)); return <li key={task.id} className="flex flex-wrap items-center gap-2 rounded border p-2">第 {String(task.detail.episode_number)} 集 · {task.production_status}{task.latest_job ? ` · 作业 ${task.latest_job.status}${task.latest_job.error_message ? `：${task.latest_job.error_message}` : ""}` : " · 尚未启动"}{!active && episode ? <Button size="sm" disabled={startEpisodeProductionMutation.isPending} onClick={() => startEpisodeProductionMutation.mutate({ episodeId: episode.id, restart })}>{restart ? "重新生成本集" : "生成本集"}</Button> : null}</li>; })}</ul></CardContent></Card> : null}
     {editingEpisodeId && revisionsQuery.data?.length ? <Card><CardHeader><CardTitle>历史版本</CardTitle></CardHeader><CardContent className="flex flex-wrap gap-2">{revisionsQuery.data.map((revision) => <Button key={revision.id} size="sm" variant="outline" disabled={restoreRevisionMutation.isPending} onClick={() => restoreRevisionMutation.mutate(revision.id)}>恢复 v{revision.revision}</Button>)}</CardContent></Card> : null}
     {(impactMessage || impactMutation.isPending) && <p className="rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">{impactMutation.isPending ? "正在分析修改影响…" : impactMessage}</p>}

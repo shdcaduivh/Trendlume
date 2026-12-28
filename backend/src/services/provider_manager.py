@@ -12,6 +12,7 @@ from src.core.config import settings
 from src.core.exceptions import NotFoundException, ProviderException, ValidationException
 from src.core.security import redact_sensitive_text, secret_cipher
 from src.models.provider_config import ProviderConfigModel
+from src.providers.astra import Astra, RankedMaterials
 from src.providers.image.aliyun_image import AliyunImageProvider
 from src.providers.image.comfyui_image import (
     DEFAULT_COMFYUI_IMAGE_WORKFLOW,
@@ -42,6 +43,7 @@ from src.providers.tts.volcengine_tts import VolcengineTTSProvider
 from src.providers.video.aliyun_video import AliyunVideoProvider
 from src.providers.video.comfyui_video import ComfyUIVideoProvider
 from src.providers.video.google_video import GoogleVideoProvider
+from src.providers.video.kling_video import KlingVideoProvider
 from src.providers.video.protocol import VideoProvider
 from src.providers.video.runninghub_video import RunningHubVideoProvider
 from src.providers.video.volcengine_video import VolcengineVideoProvider
@@ -193,6 +195,9 @@ class ProviderManager:
         cfg = model.config or {}
         creds = secret_cipher.decrypt_dict(model.credentials_encrypted)
         missing: list[str] = []
+        if model.provider_name == "astra":
+            return [] if cfg.get("mode") == "codex" or creds.get("api_key") else ["OpenAI API Key"]
+
 
         if model.provider_type == "llm":
             if model.provider_name != "ollama" and not str(creds.get("api_key") or "").strip():
@@ -573,6 +578,8 @@ class ProviderManager:
             )
 
         creds = secret_cipher.decrypt_dict(model.credentials_encrypted)
+        if model.provider_name == "astra":
+            return Astra(model.config or {}, creds)
         cfg = model.config or {}
         api_key = str(creds.get("api_key") or "").strip()
         configured_base_url = str(cfg.get("base_url") or "").strip()
@@ -613,6 +620,8 @@ class ProviderManager:
             raise ValidationException("未配置联网检索服务，请前往【设置中心】配置 Tavily 搜索服务。")
 
         creds = secret_cipher.decrypt_dict(model.credentials_encrypted)
+        if model.provider_name == "astra":
+            return Astra(model.config or {}, creds)
         cfg = model.config or {}
         api_key = creds.get("api_key", "").strip()
 
@@ -639,7 +648,7 @@ class ProviderManager:
         provider_class = {"pexels": PexelsVideoProvider, "pixabay": PixabayVideoProvider}.get(model.provider_name)
         if provider_class is None:
             raise ValidationException(f"不支持的在线素材 Provider 实现: {model.provider_name}")
-        return provider_class(
+        source = provider_class(
             api_key=api_key,
             timeout_seconds=float(cfg.get("timeout", 15.0)),
             download_timeout_seconds=float(cfg.get("download_timeout", 120.0)),
@@ -648,6 +657,12 @@ class ProviderManager:
             size=str(cfg.get("size") or "medium"),
             min_short_edge=int(cfg.get("min_short_edge", 720)),
         )
+
+        if cfg.get("astra_rank"):
+            root = await self.repo.get_by_name("system", "astra")
+            if root and root.config.get("rank"):
+                return RankedMaterials(source, Astra(cfg["astra_rank"], secret_cipher.decrypt_dict(root.credentials_encrypted)))
+        return source
 
     async def get_default_tts_voice(self) -> str:
         model = await self._resolve_model("tts", None)
@@ -671,6 +686,8 @@ class ProviderManager:
 
     @classmethod
     def _create_image_provider(cls, provider_name: str, cfg: dict, creds: dict) -> ImageProvider:
+        if provider_name == "astra":
+            return Astra(cfg, creds)
         api_key = str(creds.get("api_key") or "").strip()
         if provider_name == "comfyui":
             return ComfyUIImageProvider(
@@ -708,6 +725,13 @@ class ProviderManager:
                 timeout=float(cfg.get("timeout", 600.0)),
                 image_size=cfg.get("image_size", "1K"),
             )
+        if provider_name == "kling":
+            return KlingVideoProvider(
+                api_key=api_key, base_url=cfg.get("base_url", KlingVideoProvider.DEFAULT_BASE_URL),
+                model=cfg.get("model", KlingVideoProvider.DEFAULT_MODEL), timeout=float(cfg.get("timeout", 60.0)),
+                generation_timeout=float(cfg.get("generation_timeout", 1800.0)), poll_interval=float(cfg.get("poll_interval", 5.0)),
+                resolution=cfg.get("resolution", "720p"), watermark=bool(cfg.get("watermark", False)),
+            )
         if provider_name == "runninghub":
             return RunningHubImageProvider(
                 api_key=api_key,
@@ -722,6 +746,9 @@ class ProviderManager:
 
     @classmethod
     def _create_video_provider(cls, provider_name: str, cfg: dict, creds: dict) -> VideoProvider:
+        if provider_name == "astra":
+            from src.providers.astra_animation import AstraAnimation
+            return AstraAnimation(cfg, creds)
         api_key = str(creds.get("api_key") or "").strip()
         if provider_name == "comfyui":
             return ComfyUIVideoProvider(
@@ -743,6 +770,7 @@ class ProviderManager:
                 resolution=cfg.get("resolution", "720p"),
                 watermark=bool(cfg.get("watermark", False)),
                 generate_audio=bool(cfg.get("generate_audio", False)),
+                use_env_proxy=bool(cfg.get("use_env_proxy", False)),
             )
         if provider_name == "aliyun":
             return AliyunVideoProvider(
@@ -787,6 +815,8 @@ class ProviderManager:
             return EdgeTTSProvider(default_voice=cfg.get("default_voice") or "zh-CN-YunxiNeural")
 
         creds = secret_cipher.decrypt_dict(model.credentials_encrypted)
+        if model.provider_name == "astra":
+            return Astra(model.config or {}, creds)
         cfg = model.config or {}
 
         if model.provider_name == "volcengine":
@@ -929,7 +959,10 @@ class ProviderManager:
             )
 
         try:
-            if prov_type == "llm":
+            if prov_name == "astra" and not (prov_type == "image" and (req.test_payload or {}).get("operation") == "generate"):
+                message = await Astra(cfg, creds).probe("tts" if prov_type == "tts" else prov_type in {"search", "image"})
+                result = ProviderTestResponse(connected=True, message=message)
+            elif prov_type == "llm":
                 if (prov_name or "").lower() in {"claude", "anthropic"}:
                     result = await self._test_anthropic_connection(cfg, creds)
                 else:
@@ -944,7 +977,7 @@ class ProviderManager:
                 result = await self._test_comfyui_connection(cfg, creds)
             elif prov_type in ("image", "video") and prov_name == "volcengine":
                 result = await self._test_volcengine_ark_connection(cfg, creds, prov_type)
-            elif prov_type in ("image", "video") and prov_name in {"aliyun", "google", "runninghub"}:
+            elif prov_type in ("image", "video") and prov_name in {"aliyun", "google", "runninghub", "kling"}:
                 result = await self._test_media_provider_connection(cfg, creds, prov_name)
             elif prov_type == "tts":
                 result = await self._test_tts_connection(prov_name or "edge_tts", cfg, creds)
@@ -1065,7 +1098,7 @@ class ProviderManager:
         try:
             async with httpx.AsyncClient(
                 timeout=float(cfg.get("timeout", 30.0)),
-                trust_env=False,
+                trust_env=bool(cfg.get("use_env_proxy", False)),
             ) as client:
                 if provider_name == "google":
                     model = str(cfg.get("model") or "").strip()
@@ -1079,6 +1112,11 @@ class ProviderManager:
                         json={"apikey": api_key},
                         headers={"Authorization": f"Bearer {api_key}"},
                     )
+                elif provider_name == "kling":
+                    response = await client.get(
+                        f"{base_url}/tasks", params={"external_task_ids": "trendlume-connectivity-check"},
+                        headers={"Authorization": f"Bearer {api_key}"},
+                    )
                 else:
                     root_url = base_url.removesuffix("/api/v1")
                     response = await client.get(
@@ -1088,6 +1126,11 @@ class ProviderManager:
             latency_ms = round((time.perf_counter() - start_time) * 1000, 1)
             connected = response.is_success
             if connected and provider_name == "runninghub":
+                try:
+                    connected = response.json().get("code") == 0
+                except ValueError:
+                    connected = False
+            if connected and provider_name == "kling":
                 try:
                     connected = response.json().get("code") == 0
                 except ValueError:

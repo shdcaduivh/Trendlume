@@ -68,3 +68,22 @@ class SceneResponse(BaseModel):
 
 class SceneBatchUpdate(BaseModel):
     scenes: list[SceneCreate]
+
+
+class SceneGenerationRecordResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    task_id: str
+    scene_id: str
+    job_id: str | None = None
+    stage: str
+    status: str
+    asset_id: str | None = None
+    asset_url: str | None = None
+    file_path: str | None = None
+    sha256: str | None = None
+    metadata_json: dict[str, Any]
+    error_message: str | None = None
+    created_at: datetime
+    updated_at: datetime

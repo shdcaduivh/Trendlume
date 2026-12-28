@@ -77,7 +77,31 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(
+function errorMessage(value: unknown, fallback: string): string {
+  if (typeof value === "string" && value.trim()) return value;
+  if (Array.isArray(value)) {
+    const messages = value
+      .map((item) => {
+        if (typeof item === "string") return item;
+        if (item && typeof item === "object") {
+          const record = item as Record<string, unknown>;
+          const location = Array.isArray(record.loc) ? record.loc.join(".") : "";
+          const message = typeof record.msg === "string" ? record.msg : "";
+          return [location, message].filter(Boolean).join("：");
+        }
+        return "";
+      })
+      .filter(Boolean);
+    return messages.join("；") || fallback;
+  }
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    return errorMessage(record.message ?? record.detail ?? record.error, fallback);
+  }
+  return fallback;
+}
+
+export async function request<T>(
   endpoint: string,
   options: RequestInit = {},
 ): Promise<T> {
@@ -94,11 +118,7 @@ async function request<T>(
     let errorMsg = `HTTP Error ${res.status}`;
     try {
       const errorData = await res.json();
-      errorMsg =
-        errorData?.error?.message ||
-        errorData?.detail ||
-        errorData?.message ||
-        errorMsg;
+      errorMsg = errorMessage(errorData?.error?.message ?? errorData?.detail ?? errorData?.message, errorMsg);
     } catch {
       // ignore JSON parse error
     }
@@ -156,6 +176,14 @@ export const api = {
   },
 
   listTrendSources: () => request<TrendSourceCatalog[]>("/trends/sources"),
+
+  updateTrendSources: (
+    sources: Array<{ source_key: string; enabled: boolean; display_order: number }>,
+  ) =>
+    request<TrendSourceCatalog[]>("/trends/sources", {
+      method: "PUT",
+      body: JSON.stringify({ sources }),
+    }),
 
   listTrendRuns: (limit = 10) =>
     request<TrendRun[]>(
@@ -266,6 +294,15 @@ export const api = {
       body: JSON.stringify(data),
     }),
 
+  generateProjectProductImages: (
+    projectId: string,
+    data: { kind: "main" | "detail"; count: number },
+  ) =>
+    request<import("./types").ProductImageGenerateResult[]>(
+      `/projects/${projectId}/product/generate-images`,
+      { method: "POST", body: JSON.stringify(data) },
+    ),
+
   updateProject: (id: string, data: Partial<Project>) =>
     request<Project>(`/projects/${id}`, {
       method: "PATCH",
@@ -303,7 +340,7 @@ export const api = {
       `/projects/${projectId}/resources/generate-reference-images`,
       {
         method: "POST",
-        body: JSON.stringify({ resource_ids: resourceIds }),
+        body: JSON.stringify({ resource_ids: resourceIds, provider: "codex" }),
       },
     ),
   deleteDramaCharacter: (projectId: string, resourceId: string) =>
@@ -560,13 +597,29 @@ export const api = {
   approveTask: (taskId: string) =>
     request<TaskDetail>(`/tasks/${taskId}/approve`, { method: "POST" }),
 
-  createWorkflowJob: (taskId: string) =>
+  createWorkflowJob: (taskId: string, sceneIds: string[] = []) =>
     request<WorkflowJob>(`/tasks/${taskId}/jobs`, {
+      method: "POST",
+      body: JSON.stringify({ scene_ids: sceneIds }),
+    }),
+
+  listSceneGenerationRecords: (taskId: string, sceneId: string) =>
+    request<import("./types").SceneGenerationRecord[]>(
+      `/tasks/${taskId}/scenes/${sceneId}/generation-records`,
+    ),
+
+  restoreSceneForComposition: (taskId: string, sceneId: string) =>
+    request<Scene>(`/tasks/${taskId}/scenes/${sceneId}/restore-for-composition`, {
       method: "POST",
     }),
 
   retrySceneMedia: (taskId: string, sceneId: string) =>
     request<WorkflowJob>(`/tasks/${taskId}/scenes/${sceneId}/retry`, {
+      method: "POST",
+    }),
+
+  skipFailedSceneMedia: (taskId: string, sceneId: string) =>
+    request<WorkflowJob>(`/tasks/${taskId}/scenes/${sceneId}/skip`, {
       method: "POST",
     }),
 
@@ -659,6 +712,42 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ prompt_override: promptOverride }),
     }),
+
+  searchOnlineMaterials: (data: {
+    project_id: string;
+    keyword: string;
+    aspect_ratio: "9:16" | "16:9" | "1:1";
+    limit?: number;
+  }) =>
+    request<import("./types").OnlineMaterialSearchResponse>(
+      "/assets/online-material/search",
+      { method: "POST", body: JSON.stringify(data) },
+    ),
+
+  importOnlineMaterial: (data: {
+    project_id: string;
+    candidate_id: string;
+    provider_id?: string;
+    aspect_ratio: "9:16" | "16:9" | "1:1";
+  }) =>
+    request<{ asset_id: string; reused: boolean }>("/assets/online-material/import", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+
+  onlineMaterialPreviewUrl: (data: {
+    projectId: string;
+    candidateId: string;
+    providerId?: string;
+    aspectRatio: "9:16" | "16:9" | "1:1";
+  }) => {
+    const params = new URLSearchParams({
+      project_id: data.projectId,
+      aspect_ratio: data.aspectRatio,
+    });
+    if (data.providerId) params.set("provider_id", data.providerId);
+    return `/api/v1/assets/online-material/${encodeURIComponent(data.candidateId)}/preview?${params.toString()}`;
+  },
 
   // Assets
   listAssets: (projectId?: string, assetType?: string) => {

@@ -26,6 +26,7 @@ import { Select } from "@/components/ui/field";
 import { Badge } from "@/components/ui/badge";
 import { useToast } from "@/components/ui/toast";
 import { KnowledgeTaskForm } from "@/components/projects/knowledge-task-form";
+import { EpisodeAssistant } from "./episode-assistant";
 import { CommerceTaskForm } from "@/components/projects/commerce-task-form";
 import {
   PRODUCTION_MODE_SPECS,
@@ -155,6 +156,9 @@ export function ProductionTaskDialog({
   const [knowledgeThesis, setKnowledgeThesis] = React.useState("");
   const [knowledgeViewerTakeaway, setKnowledgeViewerTakeaway] = React.useState("");
   const [creativeAngle, setCreativeAngle] = React.useState<CreativeAngle>("direct");
+  const [episodeBusy, setEpisodeBusy] = React.useState(false);
+  const [episodePreview, setEpisodePreview] = React.useState(false);
+  const [explicitNumber, setExplicitNumber] = React.useState(false);
   const [episodeNumber, setEpisodeNumber] = React.useState(1);
   const [episodeSynopsis, setEpisodeSynopsis] = React.useState("");
   const [episodeConflict, setEpisodeConflict] = React.useState("");
@@ -176,6 +180,15 @@ export function ProductionTaskDialog({
 
   const projectAspect = project?.aspect_ratio || "9:16";
   const productionMode = project.mode;
+  const preferredRecipe = project?.default_production_settings?.recipe_id;
+  const { data: providers = [] } = useQuery({
+    queryKey: ["providers"],
+    queryFn: () => api.listProviders(),
+    enabled: open && productionMode === "commerce",
+  });
+  const defaultEngine = (type: string) => providers.find(
+    (item) => item.provider_type === type && item.is_default && item.enabled,
+  );
   const [recipeId, setRecipeId] = React.useState("");
   const isCommerce = productionMode === "commerce";
   const isDrama = productionMode === "drama";
@@ -190,12 +203,12 @@ export function ProductionTaskDialog({
     const preferred = productionMode === "knowledge"
       ? "knowledge_smart_mix"
       : productionMode === "commerce"
-      ? "commerce_product_showcase"
+      ? preferredRecipe || "commerce_product_showcase"
       : "drama_reference_i2v";
     if (!recipes.some((item) => item.recipe_id === recipeId)) {
       setRecipeId(recipes.find((item) => item.recipe_id === preferred)?.recipe_id || recipes[0].recipe_id);
     }
-  }, [open, productionMode, recipeId, recipes]);
+  }, [open, productionMode, recipeId, recipes, preferredRecipe]);
   const { data: dramaCharacters = [] } = useQuery({
     queryKey: ["drama-characters", projectId],
     queryFn: () => api.listDramaCharacters(projectId),
@@ -240,6 +253,8 @@ export function ProductionTaskDialog({
 
   React.useEffect(() => {
     if (open) return;
+    setEpisodeBusy(false);
+    setEpisodePreview(false);
     setShowAdvanced(false);
     setShowDramaAdditional(false);
     setRecipeId("");
@@ -424,6 +439,7 @@ export function ProductionTaskDialog({
       setKnowledgeThesis("");
       setKnowledgeViewerTakeaway("");
       setCreativeAngle("direct");
+      setExplicitNumber(false);
       setEpisodeNumber(1);
       setEpisodeSynopsis("");
       setEpisodeConflict("");
@@ -461,7 +477,7 @@ export function ProductionTaskDialog({
     (isCommerce
       ? true
       : isDrama
-      ? episodeNumber > 0 && Boolean(episodeSynopsis.trim()) && dramaResourcesReady
+      ? !episodeBusy && !episodePreview && episodeNumber > 0 && Boolean(episodeSynopsis.trim()) && dramaResourcesReady
       : (creationMode === "generate" ? Boolean(taskTitle.trim()) : Boolean(rawScript.trim()))) &&
     (!contentModeSpec.requiresSourceAsset || Boolean(sourceAssetId)) &&
     Boolean(selectedTemplateId);
@@ -469,7 +485,7 @@ export function ProductionTaskDialog({
   return (
     <Dialog
       open={open}
-      onClose={() => onOpenChange(false)}
+      onClose={() => { if (!episodeBusy) onOpenChange(false); }}
       className="max-w-5xl xl:max-w-6xl w-full p-0 overflow-hidden sm:max-h-[90vh] flex flex-col rounded-2xl"
     >
       {/* Studio Header */}
@@ -555,13 +571,34 @@ export function ProductionTaskDialog({
               ) : isDrama ? (
                 <div className="space-y-4">
                   <div className="grid gap-4 sm:grid-cols-[120px_1fr]">
-                    <label className="space-y-1.5 text-sm font-medium" htmlFor="episode-number"><span>集数</span><Input id="episode-number" type="number" min={1} value={episodeNumber} onChange={(event) => setEpisodeNumber(Math.max(1, Number(event.target.value)))} /></label>
-                    <label className="space-y-1.5 text-sm font-medium" htmlFor="episode-synopsis"><span>本集梗概 <span className="text-destructive">*</span></span><Textarea id="episode-synopsis" value={episodeSynopsis} onChange={(event) => setEpisodeSynopsis(event.target.value)} rows={4} required placeholder="主角想做什么、遇到什么阻碍、结果如何变化？" /></label>
+                    <label className="space-y-1.5 text-sm font-medium" htmlFor="episode-number"><span>集数</span><Input id="episode-number" type="number" min={1} value={episodeNumber} disabled={episodeBusy} onChange={(event) => {setExplicitNumber(true);setEpisodeNumber(Math.max(1, Number(event.target.value)))}} /></label>
+                    <label className="space-y-1.5 text-sm font-medium" htmlFor="episode-synopsis"><span>本集梗概 <span className="text-destructive">*</span></span><Textarea id="episode-synopsis" disabled={episodeBusy} maxLength={16000} value={episodeSynopsis} onChange={(event) => setEpisodeSynopsis(event.target.value)} rows={4} required placeholder="输入一句创意、剧情或完整剧本，再点击 AI 一键补齐" /></label>
                   </div>
-                  {!dramaResourcesReady && <p role="alert" className="rounded-lg border border-warning/30 bg-warning/10 p-3 text-xs leading-5 text-warning">请先在连续性资料库中补齐并审批人物、地点和道具。</p>}
+                  {open && <EpisodeAssistant
+                    key={projectId}
+                    projectId={projectId}
+                    content={episodeSynopsis}
+                    number={explicitNumber ? episodeNumber : undefined}
+                    resources={{ characters: dramaCharacters, locations: dramaLocations, props: dramaProps }}
+                    onBlock={(busy, preview) => { setEpisodeBusy(busy); setEpisodePreview(preview); }}
+                    onDraft={(draft) => {
+                      setEpisodeNumber(draft.episode_number);
+                      setEpisodeSynopsis(draft.synopsis);
+                      setEpisodeConflict(draft.core_conflict);
+                      setEpisodeHook(draft.ending_hook);
+                      setTaskTitle(draft.title);
+                      setShowDramaAdditional(true);
+                    }}
+                    onSelect={(ids) => {
+                      setSelectedCharacterIds(ids.characters);
+                      setSelectedLocationIds(ids.locations);
+                      setSelectedPropIds(ids.props);
+                    }}
+                  />}
+                  {!dramaResourcesReady && !episodePreview && !episodeBusy && <p className="text-xs text-muted-foreground">创建前需审批人物、地点和道具。可在这里补齐，或在连续性资料库中手动维护。</p>}
                   <div className="border-t border-border pt-3">
                     <button type="button" onClick={() => setShowDramaAdditional((value) => !value)} aria-expanded={showDramaAdditional} aria-controls="drama-additional-fields" className="flex min-h-11 w-full items-center justify-between text-sm font-medium text-muted-foreground hover:text-foreground"><span>补充要求</span><ChevronDown aria-hidden="true" className={`h-4 w-4 transition-transform ${showDramaAdditional ? "rotate-180" : ""}`} /></button>
-                    {showDramaAdditional && <div id="drama-additional-fields" className="mt-3 space-y-4 rounded-xl border border-border bg-card/40 p-4">
+                    {showDramaAdditional && !episodeBusy && <div id="drama-additional-fields" className="mt-3 space-y-4 rounded-xl border border-border bg-card/40 p-4">
                       <label className="block space-y-1.5 text-sm font-medium" htmlFor="episode-title"><span>本集标题（可选）</span><Input id="episode-title" value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} placeholder={`默认：第 ${episodeNumber} 集`} /></label>
                       <div className="grid gap-4 sm:grid-cols-2">
                         <label className="space-y-1.5 text-sm font-medium" htmlFor="episode-conflict"><span>核心冲突</span><Textarea id="episode-conflict" value={episodeConflict} onChange={(event) => setEpisodeConflict(event.target.value)} rows={3} placeholder="人物目标与阻力" /></label>
@@ -666,6 +703,20 @@ export function ProductionTaskDialog({
                     </Badge>
                   </div>
                   <div className="grid grid-cols-2 gap-3 text-sm">
+                    {isCommerce && (
+                      <>
+                        <div>
+                          <span className="text-xs text-muted-foreground">剧本分镜</span>
+                          <p>{defaultEngine("llm")?.provider_name === "astra" && defaultEngine("llm")?.config.mode === "codex"
+                            ? "Codex · GPT-6.3 Astra" : defaultEngine("llm")?.display_name || "系统默认"}</p>
+                        </div>
+                        <div>
+                          <span className="text-xs text-muted-foreground">成片方案</span>
+                          <p>{recipes.find((item) => item.recipe_id === recipeId)?.name}
+                            {recipeId === "commerce_dynamic_demo" && defaultEngine("video")?.provider_name === "astra" && " · Astra 编程动画"}</p>
+                        </div>
+                      </>
+                    )}
                     <div className="space-y-0.5">
                       <span className="text-xs text-muted-foreground">分镜篇幅</span>
                       <p className="font-medium text-foreground truncate">
@@ -1316,7 +1367,7 @@ export function ProductionTaskDialog({
             type="button"
             variant="outline"
             onClick={() => onOpenChange(false)}
-            disabled={createTaskMutation.isPending}
+            disabled={createTaskMutation.isPending || episodeBusy}
             className="h-11 text-sm px-4"
           >
             取消

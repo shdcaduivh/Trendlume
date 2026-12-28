@@ -269,6 +269,9 @@ def compile_production_plan(
     recipe = resolve_recipe(normalized, settings.get("recipe_id"))
     rules = _knowledge_rules(recipe.recipe_id)
     requested_strategy = media_strategy_for_content_mode(settings.get("content_mode"))
+    # Dynamic product demos use the product reference as their first frame.
+    if recipe.recipe_id == "commerce_dynamic_demo" and requested_strategy == MediaStrategy.TEXT_TO_VIDEO:
+        requested_strategy = MediaStrategy.IMAGE_TO_VIDEO
     if normalized == ProductionMode.DRAMA:
         # A drama scene must result in a moving clip.  Older tasks commonly
         # carry ``static`` or ``generated_image`` from a generic task form;

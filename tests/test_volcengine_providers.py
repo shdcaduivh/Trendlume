@@ -24,6 +24,23 @@ def test_doubao_tts_speed_ratio_maps_to_v3_speech_rate():
     assert provider._payload("测试", provider.default_voice, 2.5)["req_params"]["audio_params"]["speech_rate"] == 100
 
 
+def test_doubao_tts_emotion_is_sent_only_when_configured():
+    provider = VolcengineTTSProvider(api_key="api-key")
+
+    configured = provider._payload(
+        "别走！",
+        provider.default_voice,
+        1.0,
+        emotion="angry",
+        emotion_scale=9,
+    )
+    unconfigured = provider._payload("平静陈述。", provider.default_voice, 1.0)
+
+    assert configured["req_params"]["audio_params"]["emotion"] == "angry"
+    assert configured["req_params"]["audio_params"]["emotion_scale"] == 5
+    assert "emotion" not in unconfigured["req_params"]["audio_params"]
+
+
 def _mock_async_client(monkeypatch, module, handler):
     transport = httpx.MockTransport(handler)
 
@@ -154,6 +171,7 @@ async def test_seedance_creates_polls_downloads_and_disables_audio_by_default(mo
     result = await provider.generate_video(
         "A person turns toward the camera",
         image_url="data:image/png;base64,ZmFrZQ==",
+        audio_urls=["data:audio/mpeg;base64,YXVkaW8="],
         duration_seconds=4.4,
     )
 
@@ -163,8 +181,12 @@ async def test_seedance_creates_polls_downloads_and_disables_audio_by_default(mo
     create_payload = json.loads(requests[0].content)
     assert create_payload["model"] == "doubao-seedance-2-0-260128"
     assert create_payload["duration"] == 4
-    assert create_payload["generate_audio"] is False
+    assert create_payload["generate_audio"] is True
     assert create_payload["content"][1]["role"] == "first_frame"
+    assert create_payload["content"][2] == {
+        "type": "audio_url",
+        "audio_url": {"url": "data:audio/mpeg;base64,YXVkaW8="},
+    }
     assert requests[0].headers["authorization"] == "Bearer ark-key"
     assert "authorization" not in requests[-1].headers
 

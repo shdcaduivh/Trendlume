@@ -303,6 +303,37 @@ def test_openai_compatible_llm_builds_provider_thinking_controls():
     assert "thinking" not in ordinary_payload
 
 
+def test_minimax_thinking_controls_preserve_flash_compatibility():
+    from src.providers.llm.openai_client import OpenAICompatibleLLMProvider
+
+    messages = [{"role": "user", "content": "hello"}]
+    flash = OpenAICompatibleLLMProvider(
+        api_key="mock-key",
+        base_url="https://api.minimax.io/v1",
+        model="MiniMax-M3.1-Flash",
+        provider_name="minimax",
+    )
+    flash_payload = flash._build_payload(messages)
+    assert "thinking" not in flash_payload
+    assert flash._last_thinking_strategy == "minimax_adaptive_required"
+
+    standard = OpenAICompatibleLLMProvider(
+        api_key="mock-key",
+        base_url="https://api.minimax.io/v1",
+        model="MiniMax-M3",
+        provider_name="minimax",
+    )
+    assert standard._build_payload(messages)["thinking"] == {"type": "disabled"}
+
+    zhipu = OpenAICompatibleLLMProvider(
+        api_key="mock-key",
+        base_url="https://open.bigmodel.cn/api/paas/v4",
+        model="glm-5.3-flash",
+        provider_name="zhipu",
+    )
+    assert zhipu._build_payload(messages)["thinking"] == {"type": "disabled"}
+
+
 def test_provider_registry_passes_llm_provider_name():
     from src.providers.llm.openai_client import OpenAICompatibleLLMProvider
     from src.providers.registry import ProviderRegistry

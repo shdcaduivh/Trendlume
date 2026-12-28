@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Query
@@ -7,18 +8,30 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.api.dependencies import get_scene_service, get_task_service
 from src.api.routes.projects import _task
 from src.core.database import get_db
+from src.core.exceptions import NotFoundException, ValidationException
 from src.domain.production_recipes import recipes_for_mode
+from src.models.production_context import ProductionContextSnapshotModel
+from src.models.scene import SceneModel
+from src.models.scene_generation import SceneGenerationRecordModel
+from src.models.task import TaskModel
 from src.models.task_detail import DramaTaskSceneModel, DramaTaskShotModel
-from src.models.workflow import WorkflowJobModel
+from src.models.workflow import (
+    WorkflowArtifactModel,
+    WorkflowJobModel,
+    WorkflowStepArtifactModel,
+    WorkflowStepRunModel,
+)
 from src.schemas.common import APIResponse
 from src.schemas.drama import DramaStoryboardUpdate
-from src.schemas.scene import SceneBatchUpdate, SceneResponse
+from src.schemas.scene import SceneBatchUpdate, SceneGenerationRecordResponse, SceneResponse
 from src.schemas.task import TaskDetailResponse, TaskResponse, TaskUpdate
-from src.schemas.workflow import WorkflowJobResponse
+from src.schemas.workflow import WorkflowJobCreateRequest, WorkflowJobResponse
 from src.services.production_context import ProductionContextCompiler
 from src.services.production_job_service import ProductionJobService
+from src.services.rendering_service import RenderingService
 from src.services.scene_service import SceneService
 from src.services.task_service import TaskService
+from src.services.workflow_runtime import sha256_file
 
 router = APIRouter(prefix="/tasks", tags=["Tasks"])
 
@@ -259,9 +272,19 @@ async def list_task_jobs(task_id: str, db: AsyncSession = Depends(get_db)):
     return APIResponse(data=list(jobs))
 
 
-@router.post("/{task_id}/jobs", response_model=APIResponse[WorkflowJobResponse])
-async def produce_task(task_id: str, db: AsyncSession = Depends(get_db)):
-    return APIResponse(data=await ProductionJobService(db).create(task_id))
+@router.post(
+    "/{task_id}/jobs",
+    response_model=APIResponse[WorkflowJobResponse],
+    status_code=201,
+)
+async def produce_task(
+    task_id: str,
+    payload: WorkflowJobCreateRequest | None = None,
+    db: AsyncSession = Depends(get_db),
+):
+    return APIResponse(
+        data=await ProductionJobService(db).create(task_id, scene_ids=(payload or WorkflowJobCreateRequest()).scene_ids)
+    )
 
 
 @router.post(
@@ -272,3 +295,144 @@ async def retry_scene_media(
     task_id: str, scene_id: str, db: AsyncSession = Depends(get_db)
 ):
     return APIResponse(data=await ProductionJobService(db).retry_scene(task_id, scene_id))
+
+
+@router.get(
+    "/{task_id}/scenes/{scene_id}/generation-records",
+    response_model=APIResponse[list[SceneGenerationRecordResponse]],
+)
+async def list_scene_generation_records(
+    task_id: str, scene_id: str, db: AsyncSession = Depends(get_db)
+):
+    scene = await db.get(SceneModel, scene_id)
+    if scene is None or scene.task_id != task_id:
+        raise NotFoundException("Scene", scene_id)
+    rows = list(
+        (await db.scalars(
+            select(SceneGenerationRecordModel)
+            .where(SceneGenerationRecordModel.scene_id == scene_id)
+            .order_by(SceneGenerationRecordModel.stage)
+        )).all()
+    )
+    return APIResponse(data=rows)
+
+
+@router.post(
+    "/{task_id}/scenes/{scene_id}/restore-for-composition",
+    response_model=APIResponse[SceneResponse],
+)
+async def restore_scene_for_composition(
+    task_id: str, scene_id: str, db: AsyncSession = Depends(get_db)
+):
+    """Re-enable an existing clip without submitting any media generation."""
+    scene = await db.get(SceneModel, scene_id)
+    if scene is None or scene.task_id != task_id:
+        raise NotFoundException("Scene", scene_id)
+    if not scene.rendered_segment_asset_id:
+        raise ValidationException("该镜头没有可直接合成的已生成片段。")
+    metadata = dict(scene.production_metadata or {})
+    metadata.pop("production_skip", None)
+    scene.production_metadata = metadata
+    await db.commit()
+    await db.refresh(scene)
+    return APIResponse(data=SceneResponse.model_validate(scene))
+
+
+@router.post("/{task_id}/compose-existing", response_model=APIResponse[dict])
+async def compose_existing_scene_clips(task_id: str, db: AsyncSession = Depends(get_db)):
+    """Compose persisted scene clips and persist the full execution record."""
+    task = await db.get(TaskModel, task_id)
+    if task is None:
+        raise NotFoundException("Task", task_id)
+    snapshot = await db.scalar(
+        select(ProductionContextSnapshotModel)
+        .where(ProductionContextSnapshotModel.task_id == task_id)
+        .order_by(ProductionContextSnapshotModel.created_at.desc())
+        .limit(1)
+    )
+    if snapshot is None:
+        raise ValidationException("任务没有可用于合成的生产上下文快照。")
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+    job = WorkflowJobModel(
+        id=f"job_{uuid4().hex[:12]}", task_id=task_id,
+        production_context_snapshot_id=snapshot.id, job_type="full_pipeline",
+        status="running", current_stage="composition", progress=80,
+        params={"mode": "compose_existing_scene_clips", "provider_calls": False},
+        checkpoint={}, retry_count=0, max_retries=0, available_at=now,
+        started_at=now, heartbeat_at=now,
+    )
+    step_run = WorkflowStepRunModel(
+        id=f"run_{uuid4().hex[:12]}", task_id=task_id, job_id=job.id,
+        step_key="composition", unit_key=f"direct_{job.id}", attempt=1,
+        implementation_version=RenderingService.COMPOSITION_FORMAT_VERSION,
+        input_fingerprint=job.id,
+        input_payload={"mode": "existing_scene_clips", "provider_calls": False},
+        status="running", started_at=now,
+    )
+    db.add_all([job, step_run])
+    await db.commit()
+
+    renderer = RenderingService(db)
+    try:
+        asset = await renderer.compose_task_video(task_id)
+        digest = await sha256_file(renderer.storage.get_path(asset.file_path))
+    except Exception as exc:
+        completed_at = datetime.now(UTC).replace(tzinfo=None)
+        step_run.status, step_run.error_message = "failed", str(exc)
+        step_run.completed_at = completed_at
+        step_run.duration_ms = max(0, int((completed_at - now).total_seconds() * 1000))
+        job.status, job.error_message = "failed", str(exc)
+        job.completed_at = job.heartbeat_at = completed_at
+        task.production_status = "failed"
+        await db.commit()
+        raise
+
+    completed_at = datetime.now(UTC).replace(tzinfo=None)
+    step_run.status = "completed"
+    step_run.output_payload = {"asset_id": asset.id, "file_path": asset.file_path, "duration_seconds": asset.duration_seconds}
+    step_run.completed_at = completed_at
+    step_run.duration_ms = max(0, int((completed_at - now).total_seconds() * 1000))
+    artifact_id = f"artifact_{uuid4().hex[:12]}"
+    artifact = WorkflowArtifactModel(
+        id=artifact_id, job_id=job.id, task_id=task_id,
+        step_run_id=step_run.id, asset_id=asset.id, kind="final_video",
+        relative_path=asset.file_path, size_bytes=asset.file_size_bytes, sha256=digest,
+        media_info={
+            "duration_seconds": asset.duration_seconds,
+            "width": asset.width,
+            "height": asset.height,
+            "download_url": f"/api/v1/artifacts/{artifact_id}/download?job_id={job.id}",
+        },
+        source="existing_scene_clips", created_at=completed_at,
+    )
+    asset.metadata_json = {
+        **dict(asset.metadata_json or {}),
+        "workflow_job_id": job.id,
+        "workflow_artifact_id": artifact.id,
+        "download_url": artifact.media_info["download_url"],
+    }
+    db.add_all([artifact, WorkflowStepArtifactModel(step_run_id=step_run.id, artifact_id=artifact.id, role="output")])
+    job.status, job.current_stage, job.progress = "completed", "completed", 100
+    job.result = {"video_status": "ready", "final_video_asset_id": asset.id}
+    job.completed_at = job.heartbeat_at = completed_at
+    task.production_status = "completed"
+    await db.commit()
+    return APIResponse(data={
+        "job_id": job.id,
+        "asset_id": asset.id,
+        "url": renderer.storage.get_url(asset.file_path),
+        "download_url": artifact.media_info["download_url"],
+        "file_path": asset.file_path,
+        "duration_seconds": asset.duration_seconds,
+    })
+
+
+@router.post(
+    "/{task_id}/scenes/{scene_id}/skip",
+    response_model=APIResponse[WorkflowJobResponse],
+)
+async def skip_failed_scene_media(
+    task_id: str, scene_id: str, db: AsyncSession = Depends(get_db)
+):
+    return APIResponse(data=await ProductionJobService(db).skip_failed_scene(task_id, scene_id))

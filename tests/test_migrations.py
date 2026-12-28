@@ -32,7 +32,7 @@ def test_initial_schema_upgrade_downgrade_upgrade(tmp_path: Path):
             if not row[0].startswith("sqlite_")
         }
         assert tables == set(Base.metadata.tables) | {"alembic_version"}
-        assert connection.execute("select version_num from alembic_version").fetchone() == ("008",)
+        assert connection.execute("select version_num from alembic_version").fetchone() == ("009",)
         assert connection.execute("pragma foreign_key_check").fetchall() == []
     _run(url, "base", downgrade=True)
     with sqlite3.connect(path) as connection:
@@ -43,4 +43,4 @@ def test_initial_schema_upgrade_downgrade_upgrade(tmp_path: Path):
         } == {"alembic_version"}
     _run(url, "head")
     with sqlite3.connect(path) as connection:
-        assert connection.execute("select version_num from alembic_version").fetchone() == ("008",)
+        assert connection.execute("select version_num from alembic_version").fetchone() == ("009",)

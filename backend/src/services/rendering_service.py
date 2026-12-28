@@ -238,10 +238,16 @@ class RenderingService:
                 if candidate and candidate not in {"Trendlume", "未命名任务", "未命名短视频任务"}:
                     resolved_title = candidate
 
+            dialogue = list((scene.production_metadata or {}).get("dialogue") or [])
+            dialogue_display_text = "\n".join(
+                str(item.get("text") or "").strip()
+                for item in dialogue
+                if str(item.get("text") or "").strip()
+            )
             await TemplateRenderer.render(
                 template_id,
                 title=resolved_title,
-                text=scene.narration_text,
+                text=dialogue_display_text or scene.narration_text,
                 image_path=frame_media,
                 custom_params=template_params,
                 custom_css=(generation_settings.get("custom_css") if task else None),
@@ -546,6 +552,7 @@ class RenderingService:
         self,
         task_id: str,
         bgm_asset_id: str | None = None,
+        scene_ids: list[str] | None = None,
     ) -> AssetModel:
         """Compose all scene clips of a task into the final complete MP4 video"""
         task = await self.task_repo.get_by_id(task_id)
@@ -553,6 +560,9 @@ class RenderingService:
             raise NotFoundException("Task", task_id)
 
         scenes = await self.scene_repo.list_by_task_id(task_id)
+        if scene_ids:
+            selected_scene_ids = set(scene_ids)
+            scenes = [scene for scene in scenes if scene.id in selected_scene_ids]
         if not scenes:
             raise ValidationException("该任务没有任何分镜片段，无法合成视频。")
 

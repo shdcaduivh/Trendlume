@@ -4,19 +4,22 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+from tests.mocks import MockImageProvider
 
 from src.api.app import create_app
 from src.models.asset import AssetModel
 from src.models.drama import DramaCharacterModel, DramaLocationModel, DramaPropModel
-from src.models.task_detail import DramaTaskDialogueLineModel
 from src.models.production_context import ProductionContextSnapshotModel
 from src.models.project import ProjectAssetBindingModel, ProjectModel
 from src.models.publishing import SocialAccountModel
 from src.models.task import TaskModel
+from src.models.task_detail import DramaTaskDialogueLineModel
 from src.models.template import ProjectTemplateModel
 from src.models.workflow import WorkflowArtifactModel, WorkflowJobModel, WorkflowStepRunModel
+from src.services.material_service import MaterialCandidateResponse, MaterialService
 from src.services.production_context import ProductionContextCompiler
 from src.services.production_job_service import ProductionJobService
+from src.services.provider_manager import ProviderManager
 from src.services.workflow_runtime import ArtifactSpec, WorkflowRuntime
 
 
@@ -41,6 +44,9 @@ def test_frontend_core_paths_are_registered_and_legacy_paths_are_absent():
         ("GET", "/api/v1/tasks/{task_id}/readiness"),
         ("POST", "/api/v1/tasks/{task_id}/jobs"),
         ("GET", "/api/v1/tasks/{task_id}/jobs"),
+        ("POST", "/api/v1/tasks/{task_id}/scenes/{scene_id}/skip"),
+        ("GET", "/api/v1/tasks/{task_id}/scenes/{scene_id}/generation-records"),
+        ("POST", "/api/v1/tasks/{task_id}/scenes/{scene_id}/restore-for-composition"),
         ("GET", "/api/v1/workflow-jobs/{job_id}"),
         ("POST", "/api/v1/workflow-jobs/{job_id}/retry"),
         ("POST", "/api/v1/workflow-jobs/{job_id}/cancel"),
@@ -60,6 +66,10 @@ def test_frontend_core_paths_are_registered_and_legacy_paths_are_absent():
         ("POST", "/api/v1/projects/{project_id}/props"),
         ("PATCH", "/api/v1/projects/{project_id}/props/{resource_id}"),
         ("POST", "/api/v1/projects/{project_id}/props/{resource_id}/approve"),
+        ("POST", "/api/v1/projects/{project_id}/product/generate-images"),
+        ("POST", "/api/v1/assets/online-material/search"),
+        ("GET", "/api/v1/assets/online-material/{candidate_id}/preview"),
+        ("POST", "/api/v1/assets/online-material/import"),
         ("DELETE", "/api/v1/projects/{project_id}/props/{resource_id}"),
         ("GET", "/api/v1/projects/{project_id}/season-plans"),
         ("POST", "/api/v1/projects/{project_id}/season-plans"),
@@ -141,7 +151,6 @@ def test_frontend_core_paths_are_registered_and_legacy_paths_are_absent():
         ),
     }
     assert required <= routes
-
     api_client = (Path(__file__).parents[1] / "frontend/src/lib/api-client.ts").read_text(
         encoding="utf-8"
     )
@@ -172,6 +181,85 @@ def test_frontend_core_paths_are_registered_and_legacy_paths_are_absent():
     ).read_text(encoding="utf-8")
     assert "scheduled_publish" not in task_dialog
     assert "prepare_task_publishing" not in publishing_service
+
+
+@pytest.mark.asyncio
+async def test_commerce_product_image_generation_binds_auditable_assets(
+    client, monkeypatch
+):
+    project = (
+        await client.post(
+            "/api/v1/projects",
+            json={"name": "Commerce", "mode": "commerce", "commerce_profile": {}},
+        )
+    ).json()["data"]
+    await client.put(
+        f"/api/v1/projects/{project['id']}/product",
+        json={"title": "旅行保温杯", "brand": "Trendlume", "description": "不锈钢保温杯"},
+    )
+
+    async def mock_get_image(_self):
+        return MockImageProvider()
+
+    monkeypatch.setattr(ProviderManager, "get_image", mock_get_image)
+    response = await client.post(
+        f"/api/v1/projects/{project['id']}/product/generate-images",
+        json={"kind": "detail", "count": 2},
+    )
+    assert response.status_code == 200
+    results = response.json()["data"]
+    assert [item["status"] for item in results] == ["generated", "generated"], results
+    assert all(item["role"] == "detail_image" and item["asset"] for item in results)
+
+    product = (await client.get(f"/api/v1/projects/{project['id']}/product")).json()["data"]
+    generated_assets = [item for item in product["assets"] if item["role"] == "detail_image"]
+    assert len(generated_assets) == 2
+
+
+@pytest.mark.asyncio
+async def test_online_material_preview_searches_without_importing_or_downloading(
+    client, monkeypatch
+):
+    project = (
+        await client.post(
+            "/api/v1/projects",
+            json={"name": "Preview", "mode": "knowledge", "knowledge_profile": {}},
+        )
+    ).json()["data"]
+
+    async def mock_search(_self, _project_id, _request):
+        return "cache", False, [
+            MaterialCandidateResponse(
+                candidate_id="mat_preview",
+                provider="pixabay",
+                external_id="123",
+                title="City night",
+                duration_seconds=8,
+                width=1080,
+                height=1920,
+            )
+        ]
+
+    async def mock_preview(_self, _project_id, candidate_id, **_kwargs):
+        assert candidate_id == "mat_preview"
+        return "https://cdn.pixabay.com/video/preview.mp4"
+
+    monkeypatch.setattr(MaterialService, "search", mock_search)
+    monkeypatch.setattr(MaterialService, "preview_url", mock_preview)
+    search = await client.post(
+        "/api/v1/assets/online-material/search",
+        json={"project_id": project["id"], "keyword": "city night"},
+    )
+    assert search.status_code == 200
+    assert search.json()["data"]["candidates"][0]["candidate_id"] == "mat_preview"
+
+    preview = await client.get(
+        "/api/v1/assets/online-material/mat_preview/preview",
+        params={"project_id": project["id"]},
+        follow_redirects=False,
+    )
+    assert preview.status_code == 307
+    assert preview.headers["location"] == "https://cdn.pixabay.com/video/preview.mp4"
 
 
 def test_production_snapshot_inherits_project_template_unless_task_overrides_it():

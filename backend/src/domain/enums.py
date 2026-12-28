@@ -108,6 +108,7 @@ class PlatformType(StrEnum):
     DOUYIN = "douyin"
     XIAOHONGSHU = "xiaohongshu"
     BILIBILI = "bilibili"
+    YOUTUBE = "youtube"
     WECHAT_VIDEO = "wechat_video"
     TIKTOK = "tiktok"
     MOCK = "mock"
@@ -123,6 +124,7 @@ class AccountStatus(StrEnum):
 class CredentialType(StrEnum):
     COOKIE = "cookie"
     TOKEN = "token"
+    OAUTH = "oauth"
     API_KEY = "api_key"
 
 

@@ -32,6 +32,7 @@ class VolcengineVideoProvider:
         resolution: str = "720p",
         watermark: bool = False,
         generate_audio: bool = False,
+        use_env_proxy: bool = False,
     ):
         self.api_key = str(api_key or "").strip()
         self.base_url = (base_url or self.DEFAULT_BASE_URL).rstrip("/")
@@ -42,6 +43,9 @@ class VolcengineVideoProvider:
         self.resolution = str(resolution or "720p")
         self.watermark = bool(watermark)
         self.generate_audio = bool(generate_audio)
+        # Keep the secure direct-connection default for deployed services, but
+        # let a local installation explicitly opt into its system proxy.
+        self.use_env_proxy = bool(use_env_proxy)
 
     def _headers(self) -> dict[str, str]:
         return {
@@ -57,6 +61,17 @@ class VolcengineVideoProvider:
         if not path.is_file():
             raise ProviderException("volcengine", f"首帧图片不存在: {image_url}")
         content_type = mimetypes.guess_type(path.name)[0] or "image/png"
+        encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+        return f"data:{content_type};base64,{encoded}"
+
+    @staticmethod
+    def _audio_reference(audio_url: str) -> str:
+        if audio_url.startswith(("http://", "https://", "data:", "asset://")):
+            return audio_url
+        path = Path(audio_url)
+        if not path.is_file():
+            raise ProviderException("volcengine", f"参考音频不存在: {audio_url}")
+        content_type = mimetypes.guess_type(path.name)[0] or "audio/mpeg"
         encoded = base64.b64encode(path.read_bytes()).decode("ascii")
         return f"data:{content_type};base64,{encoded}"
 
@@ -82,6 +97,7 @@ class VolcengineVideoProvider:
         workflow: str | None = None,
         width: int | None = None,
         height: int | None = None,
+        audio_urls: list[str] | None = None,
     ) -> VideoResult:
         del workflow
         if not self.api_key:
@@ -98,6 +114,13 @@ class VolcengineVideoProvider:
                     "role": "first_frame",
                 }
             )
+        for audio_url in audio_urls or []:
+            content.append(
+                {
+                    "type": "audio_url",
+                    "audio_url": {"url": self._audio_reference(audio_url)},
+                }
+            )
 
         duration = max(1, int(round(float(duration_seconds or 4.0))))
         payload = {
@@ -107,12 +130,17 @@ class VolcengineVideoProvider:
             "ratio": aspect_ratio if aspect_ratio in {"9:16", "16:9", "1:1"} else "adaptive",
             "resolution": self.resolution,
             "watermark": self.watermark,
-            "generate_audio": self.generate_audio,
+            # Reference audio is supplied specifically for synchronized speech
+            # motion/audio generation; do not accidentally request a mute
+            # video in that mode.
+            "generate_audio": self.generate_audio or bool(audio_urls),
         }
         create_url = f"{self.base_url}/contents/generations/tasks"
 
         try:
-            async with httpx.AsyncClient(timeout=self.timeout, trust_env=False) as client:
+            async with httpx.AsyncClient(
+                timeout=self.timeout, trust_env=self.use_env_proxy
+            ) as client:
                 create_response = await client.post(
                     create_url,
                     json=payload,

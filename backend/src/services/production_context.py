@@ -252,7 +252,9 @@ class ProductionContextCompiler:
                 "角色独立音色",
                 bool(dialogue_lines) and not missing_voice,
                 "每条角色台词均已关联人物音色。"
-                if not missing_voice
+                if dialogue_lines and not missing_voice
+                else "请先审批包含角色对白的 Scene 和 Shot。"
+                if not dialogue_lines
                 else "请为以下角色绑定人物与音色：" + "、".join(missing_voice),
             )
             add(
@@ -260,7 +262,9 @@ class ProductionContextCompiler:
                 "音画时间线",
                 bool(dialogue_lines) and not missing_voice,
                 "角色、台词、镜头和时长将冻结进生产快照；配音按角色独立生成。"
-                if not missing_voice
+                if dialogue_lines and not missing_voice
+                else "请先审批包含角色对白的 Scene 和 Shot。"
+                if not dialogue_lines
                 else "角色配音资料未完整，不能开始生产。",
             )
             if recipe.recipe_id == "drama_reference_i2v":
@@ -323,6 +327,7 @@ class ProductionContextCompiler:
         *,
         provider_snapshot: dict[str, Any],
         workflow_config: dict[str, Any] | None = None,
+        scene_ids: list[str] | None = None,
     ) -> ProductionContextSnapshotModel:
         task = await self.session.get(TaskModel, task_id)
         if task is None:
@@ -457,6 +462,11 @@ class ProductionContextCompiler:
                     .order_by(SceneModel.sequence_index)
                 )).all()
             )
+            if scene_ids:
+                selected_scene_ids = set(scene_ids)
+                planning_units = [item for item in planning_units if item.id in selected_scene_ids]
+                if len(planning_units) != len(selected_scene_ids):
+                    raise ValidationException("所选镜头不属于当前 Task。")
             reference_asset_ids = sorted({
                 asset_id
                 for item in [*characters, *locations, *props]

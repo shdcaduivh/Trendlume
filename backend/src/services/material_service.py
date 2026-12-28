@@ -393,6 +393,29 @@ class MaterialService:
                         return self._cache_item_from_import(item)
         raise ValidationException("在线素材候选已失效，请重新搜索后再导入。")
 
+    async def preview_url(
+        self,
+        project_id: str,
+        candidate_id: str,
+        *,
+        provider_id: str | None = None,
+        aspect_ratio: str = "9:16",
+    ) -> str:
+        """Resolve an ephemeral source preview without importing an asset."""
+        if not await self.session.get(ProjectModel, project_id):
+            raise NotFoundException("Project", project_id)
+        candidate = await self._candidate_for_import(candidate_id)
+        provider = await self._provider(provider_id)
+        if candidate.get("provider") != getattr(provider, "name", None):
+            raise ValidationException("素材候选与当前 Provider 不匹配。")
+        preview = getattr(provider, "preview_url", None)
+        if not callable(preview):
+            raise ValidationException("当前素材库 Provider 不支持在线播放预览。")
+        url = await preview(str(candidate["external_id"]), aspect_ratio)
+        if not isinstance(url, str) or not url:
+            raise ValidationException("素材库 Provider 未返回可播放的预览地址。")
+        return url
+
     @staticmethod
     def _cache_item_from_import(item: dict) -> dict:
         required = {"candidate_id", "provider", "external_id"}

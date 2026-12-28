@@ -84,3 +84,17 @@ class PixabayVideoProvider(StockVideoProvider):
         if not rendition:
             raise ProviderException(self.name, "Pixabay 未返回符合画幅和清晰度要求的 MP4。")
         return await self.download_url(str(rendition["link"]), destination, f"pixabay-{external_id}.mp4")
+
+    async def preview_url(self, external_id: str, aspect_ratio: str = "9:16") -> str:
+        external_id = str(external_id).strip()
+        if not external_id.isdigit():
+            raise ProviderException(self.name, "缺少 Pixabay 素材 ID。")
+        body = await self.get_json(self.API_URL, params=self._params(id=external_id), headers=self.headers)
+        item = next(
+            (value for value in body.get("hits") or [] if isinstance(value, dict) and str(value.get("id")) == external_id),
+            None,
+        )
+        rendition = self.pick_rendition(self._renditions(item or {}), aspect_ratio, min_short_edge=720)
+        if not rendition:
+            raise ProviderException(self.name, "Pixabay 未返回可播放的 MP4 预览。")
+        return self._allow_download_url(str(rendition.get("link") or ""))

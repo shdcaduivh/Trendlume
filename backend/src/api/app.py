@@ -25,6 +25,7 @@ from src.api.routes import (
     templates_router,
     trends_router,
 )
+from src.api.routes.astra import router as astra_router
 from src.core.config import settings
 from src.core.database import async_session_factory, verify_schema
 from src.core.exceptions import AppException
@@ -102,6 +103,7 @@ def create_app() -> FastAPI:
 
     # Route Registration
     api_v1_prefix = "/api/v1"
+    app.include_router(astra_router, prefix=api_v1_prefix)
     app.include_router(health_router, prefix=api_v1_prefix)
     app.include_router(projects_router, prefix=api_v1_prefix)
     app.include_router(tasks_router, prefix=api_v1_prefix)

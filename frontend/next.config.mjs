@@ -3,6 +3,8 @@ import path from "node:path";
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  // Director, narration and animation requests can outlive the 30s development proxy.
+  experimental: { proxyTimeout: 1200000 },
   output: "standalone",
   turbopack: {
     resolveAlias: {

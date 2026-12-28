@@ -28,7 +28,7 @@ class ProductionJobService:
     def __init__(self, session: AsyncSession):
         self.session = session
 
-    async def create(self, task_id: str) -> WorkflowJobModel:
+    async def create(self, task_id: str, scene_ids: list[str] | None = None) -> WorkflowJobModel:
         task = await self.session.get(TaskModel, task_id)
         if task is None:
             raise NotFoundException("Task", task_id)
@@ -36,6 +36,16 @@ class ProductionJobService:
             raise ValidationException("Task 必须先通过审核才能生产。")
         if task.project.mode == "drama":
             await self._ensure_drama_execution_projection(task)
+        selected_scene_ids = list(dict.fromkeys(scene_ids or []))
+        if selected_scene_ids:
+            available_scene_ids = set(
+                (await self.session.scalars(
+                    select(SceneModel.id).where(SceneModel.task_id == task_id)
+                )).all()
+            )
+            unknown_scene_ids = sorted(set(selected_scene_ids) - available_scene_ids)
+            if unknown_scene_ids:
+                raise ValidationException("所选镜头不属于当前 Task：" + "、".join(unknown_scene_ids))
         compiler = ProductionContextCompiler(self.session)
         readiness = await compiler.readiness(task_id)
         if not readiness["ready"]:
@@ -69,7 +79,10 @@ class ProductionJobService:
                 "sha256": await sha256_file(path),
             }
         snapshot = await compiler.compile(
-            task_id, provider_snapshot=providers, workflow_config=workflow_config
+            task_id,
+            provider_snapshot=providers,
+            workflow_config=workflow_config,
+            scene_ids=selected_scene_ids or None,
         )
         job = WorkflowJobModel(
             id=f"job_{uuid4().hex[:12]}",
@@ -79,7 +92,7 @@ class ProductionJobService:
             status="queued",
             current_stage="queued",
             progress=0,
-            params={},
+            params={"selected_scene_ids": selected_scene_ids},
             checkpoint={},
             retry_count=0,
             max_retries=3,
@@ -324,6 +337,29 @@ class ProductionJobService:
                 .limit(1)
             )
         )
+        # A generic "continue failed node" request should be just as
+        # cost-safe as the per-shot retry control.  When there is a single
+        # failed visual unit and the provider policy has since been made
+        # cheaper, delegate to retry_scene() so successful clips are reused
+        # and only that unit is submitted under a fresh snapshot.
+        failed_asset_unit = await self.session.scalar(
+            select(WorkflowStepRunModel.unit_key)
+            .where(
+                WorkflowStepRunModel.job_id == source.id,
+                WorkflowStepRunModel.step_key == "assets",
+                WorkflowStepRunModel.status == "failed",
+                WorkflowStepRunModel.unit_key.is_not(None),
+            )
+            .order_by(WorkflowStepRunModel.completed_at.desc())
+            .limit(1)
+        )
+        if (
+            task is not None
+            and snapshot is not None
+            and failed_asset_unit
+            and await self._cost_policy_changed(task.id, snapshot)
+        ):
+            return await self.retry_scene(task.id, failed_asset_unit)
         if task is not None and snapshot is not None and (
             self._template_changed(task, snapshot) or has_stale_inputs
         ):
@@ -394,6 +430,32 @@ class ProductionJobService:
         )
         if source is None:
             raise ValidationException("请先创建一次完整生产 Job，才能按原快照重试单镜。")
+        # A skipped scene remains recoverable: an explicit single-scene retry
+        # puts it back into the production timeline before submitting media.
+        scene_metadata = dict(scene.production_metadata or {})
+        scene_metadata.pop("production_skip", None)
+        scene.production_metadata = scene_metadata
+
+        source_snapshot = await self.session.get(
+            ProductionContextSnapshotModel, source.production_context_snapshot_id
+        )
+        if source_snapshot is not None and await self._cost_policy_changed(task_id, source_snapshot):
+            # Cost policy changed after the original Job (for example 2.0/720p
+            # became Mini/480p).  Freeze a new snapshot, force only the failed
+            # scene's assets, and adopt every usable earlier video.  This lets
+            # the Job carry on through voice/composition without re-billing
+            # completed dynamic clips.
+            refreshed = await self.create(task_id)
+            refreshed.params = {
+                "retry_of_job_id": source.id,
+                "retry_mode": "refresh_cost_optimized_scene",
+                "force_step": "assets",
+                "force_unit": scene_id,
+                "reuse_existing_media": True,
+            }
+            await self.session.commit()
+            await self.session.refresh(refreshed)
+            return refreshed
         retry = WorkflowJobModel(
             id=f"job_{uuid4().hex[:12]}",
             task_id=task_id,
@@ -407,6 +469,88 @@ class ProductionJobService:
                 "single_step": "assets",
                 "single_unit": scene_id,
                 "force_unit": scene_id,
+            },
+            checkpoint={},
+            retry_count=source.retry_count + 1,
+            max_retries=source.max_retries,
+            available_at=_now(),
+        )
+        self.session.add(retry)
+        task = await self.session.get(TaskModel, task_id)
+        task.production_status = "queued"
+        await self.session.commit()
+        await self.session.refresh(retry)
+        return retry
+
+    async def _cost_policy_changed(
+        self, task_id: str, snapshot: ProductionContextSnapshotModel
+    ) -> bool:
+        """Whether a retry should use the current lower-cost video policy."""
+        task = await self.session.get(TaskModel, task_id)
+        if task is None:
+            return False
+        previous_task = (snapshot.context_payload or {}).get("task") or {}
+        previous_settings = previous_task.get("generation_settings") or {}
+        current_cap = (task.generation_settings or {}).get("video_max_duration_seconds")
+        if previous_settings.get("video_max_duration_seconds") != current_cap:
+            return True
+        previous_video = ((snapshot.context_payload or {}).get("providers") or {}).get("video") or {}
+        current_video = (await ProviderManager(self.session).capture_snapshot()).get("video") or {}
+        return (
+            previous_video.get("id") != current_video.get("id")
+            or (previous_video.get("config") or {}).get("model")
+            != (current_video.get("config") or {}).get("model")
+            or (previous_video.get("config") or {}).get("resolution")
+            != (current_video.get("config") or {}).get("resolution")
+        )
+
+    async def skip_failed_scene(self, task_id: str, scene_id: str) -> WorkflowJobModel:
+        """Exclude one failed scene and continue with the remaining timeline.
+
+        Skipping is explicit and persisted on the Scene.  It never replaces the
+        missing dynamic clip with a still image or an unrelated old asset.
+        """
+        scene = await self.session.get(SceneModel, scene_id)
+        if scene is None or scene.task_id != task_id:
+            raise NotFoundException("Scene", scene_id)
+        active = await self.session.scalar(
+            select(WorkflowJobModel.id).where(
+                WorkflowJobModel.task_id == task_id,
+                WorkflowJobModel.status.in_(["queued", "running", "retrying"]),
+            )
+        )
+        if active:
+            raise ValidationException("Task 已有未完成的 WorkflowJob。")
+        source = await self.session.scalar(
+            select(WorkflowJobModel)
+            .where(
+                WorkflowJobModel.task_id == task_id,
+                WorkflowJobModel.production_context_snapshot_id.is_not(None),
+            )
+            .order_by(WorkflowJobModel.created_at.desc())
+            .limit(1)
+        )
+        if source is None:
+            raise ValidationException("请先创建一次完整生产 Job，才能跳过失败分镜。")
+        scene_metadata = dict(scene.production_metadata or {})
+        scene_metadata["production_skip"] = {
+            "reason": "user_skipped_failed_scene",
+            "skipped_at": _now().isoformat(),
+            "source_job_id": source.id,
+        }
+        scene.production_metadata = scene_metadata
+        retry = WorkflowJobModel(
+            id=f"job_{uuid4().hex[:12]}",
+            task_id=task_id,
+            production_context_snapshot_id=source.production_context_snapshot_id,
+            job_type="full_pipeline",
+            status="queued",
+            current_stage="queued",
+            progress=0,
+            params={
+                "retry_of_job_id": source.id,
+                "retry_mode": "skip_failed_scene",
+                "skipped_scene_id": scene_id,
             },
             checkpoint={},
             retry_count=source.retry_count + 1,

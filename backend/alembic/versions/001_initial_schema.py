@@ -36,6 +36,7 @@ def _schema_tables():
             "drama_asset_candidates",
             "drama_season_episode_revisions",
             "drama_continuity_exceptions",
+            "scene_generation_records",
         }
     ]
 

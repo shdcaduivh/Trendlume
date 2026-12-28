@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { AstraStudio } from "./astra-studio";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api-client";
 import {
@@ -89,6 +90,7 @@ interface PresetOption {
   modelPlaceholder?: string;
   baseUrlPlaceholder?: string;
   keyPlaceholder?: string;
+  apiKeyLabel?: string;
   customFields?: CustomFieldDef[];
 }
 
@@ -107,6 +109,34 @@ const PRESET_OPTIONS: Record<string, PresetOption[]> = {
       hasApiKey: true,
       baseUrlPlaceholder: "https://api.deepseek.com",
        modelPlaceholder: "deepseek-v4-flash",
+    },
+    {
+      type: "llm",
+      name: "minimax",
+      display: "MiniMax M3",
+      defaultBaseUrl: "https://api.minimax.io/v1",
+      defaultModel: "MiniMax-M3",
+      keyUrl: "https://platform.minimax.io/",
+      hint: "OpenAI 兼容接口；M3.1 Flash 使用厂商默认 adaptive thinking，不会发送不兼容的关闭思考参数。",
+      hasBaseUrl: true,
+      hasModel: true,
+      hasApiKey: true,
+      baseUrlPlaceholder: "https://api.minimax.io/v1",
+      modelPlaceholder: "MiniMax-M3",
+    },
+    {
+      type: "llm",
+      name: "zhipu",
+      display: "智谱 GLM-5.3 Flash",
+      defaultBaseUrl: "https://open.bigmodel.cn/api/paas/v4",
+      defaultModel: "glm-5.3-flash",
+      keyUrl: "https://bigmodel.cn/usercenter/proj-mgmt/apikeys",
+      hint: "OpenAI 兼容接口；适合快速剧本、分镜与结构化内容生成，模型 ID 可按账户权限修改。",
+      hasBaseUrl: true,
+      hasModel: true,
+      hasApiKey: true,
+      baseUrlPlaceholder: "https://open.bigmodel.cn/api/paas/v4",
+      modelPlaceholder: "glm-5.3-flash",
     },
     {
       type: "llm",
@@ -309,6 +339,23 @@ const PRESET_OPTIONS: Record<string, PresetOption[]> = {
     },
     {
       type: "video",
+      name: "kling",
+      display: "可灵 AI Kling 3.0",
+      defaultBaseUrl: "https://api-singapore.klingai.com",
+      defaultModel: "kling-3.0",
+      keyUrl: "https://kling.ai/document-api/",
+      hint: "异步文生/图生视频。首尾帧必须是可被可灵访问的公网 URL；失败镜头仅可显式重试或跳过。",
+      hasBaseUrl: true,
+      hasModel: true,
+      hasApiKey: true,
+      baseUrlPlaceholder: "https://api-singapore.klingai.com",
+      modelPlaceholder: "kling-3.0",
+      customFields: [
+        { key: "resolution", label: "输出清晰度", type: "select", defaultValue: "720p", options: [{ label: "720p（推荐）", value: "720p" }, { label: "1080p", value: "1080p" }, { label: "4K", value: "4k" }] },
+      ],
+    },
+    {
+      type: "video",
       name: "aliyun",
       display: "阿里云百炼 Wan 2.7",
       defaultBaseUrl: "https://dashscope.aliyuncs.com/api/v1",
@@ -492,6 +539,22 @@ const PRESET_OPTIONS: Record<string, PresetOption[]> = {
       hasModel: false,
       hasApiKey: false,
       hasWorkflow: false,
+    },
+    {
+      type: "publishing",
+      name: "youtube",
+      display: "YouTube Data API",
+      keyUrl: "https://console.cloud.google.com/apis/credentials",
+      hint: "先保存 OAuth Client ID、Client Secret 与回调地址；完成频道 OAuth 授权前，系统不会执行外部上传。",
+      hasBaseUrl: false,
+      hasModel: false,
+      hasApiKey: true,
+      apiKeyLabel: "OAuth Client Secret",
+      keyPlaceholder: "请输入 OAuth Client Secret",
+      customFields: [
+        { key: "client_id", label: "OAuth Client ID", type: "text", required: true },
+        { key: "redirect_uri", label: "OAuth 回调地址", type: "text", required: true, placeholder: "http://localhost:8000/api/v1/publishing/youtube/callback" },
+      ],
     },
   ],
 };
@@ -703,6 +766,10 @@ export default function SettingsPage() {
   const queryClient = useQueryClient();
   const [activeCategoryKey, setActiveCategoryKey] = React.useState<string>("llm");
 
+  React.useEffect(() => {
+    if (window.location.hash === "#astra") setActiveCategoryKey("astra");
+  }, []);
+
   const { data: providers = [], isLoading: providersLoading } = useQuery({
     queryKey: ["providers"],
     queryFn: () => api.listProviders(),
@@ -797,6 +864,10 @@ export default function SettingsPage() {
           aria-label="Provider 设置导航"
           className="w-full md:w-60 lg:w-64 shrink-0 space-y-3 rounded-xl glass-panel p-2.5 shadow-glass"
         >
+          <button type="button" onClick={() => setActiveCategoryKey("astra")}
+            className={cn("flex w-full items-center justify-between rounded-lg border p-3 text-left text-sm font-semibold", activeCategoryKey === "astra" ? "bg-primary/10 text-primary border-primary/30" : "hover:bg-secondary")}>
+            Astra 创作中心 <span className="text-xs text-muted-foreground">GPT-6.3</span>
+          </button>
           {/* Group 1: Core Generation Providers */}
           <div className="space-y-1.5">
             <div className="px-2.5 py-1 text-xs font-semibold text-muted-foreground uppercase tracking-wider">
@@ -944,7 +1015,17 @@ export default function SettingsPage() {
 
         {/* Right Main Configuration Focus Canvas */}
         <main className="flex-1 min-w-0 w-full space-y-4">
-          {activeCategoryKey === "system" ? (
+          {engineCategories.some(c => c.key === activeCategoryKey) && (
+            <button type="button" className="w-full text-left text-sm rounded-xl border bg-card p-3 hover:border-primary/50"
+              onClick={() => setActiveCategoryKey("astra")}>
+              <strong className="text-primary">GPT-6.3 Astra</strong> · {activeCategoryKey === "material"
+                ? (providers.some(p => p.provider_type === "material" && p.config?.astra_rank) ? "已启用候选排序" : "配置素材排序")
+                : providers.some(p => p.provider_type === activeCategoryKey && p.provider_name === "astra" && p.enabled && p.is_default) ? "当前默认 · 管理设置" : "配置此能力"} →
+            </button>
+          )}
+          {activeCategoryKey === "astra" ? (
+            <AstraStudio />
+          ) : activeCategoryKey === "system" ? (
             <SystemDiagnosticsWorkspace summary={configSummary} />
           ) : activeCategoryKey === "publishing" ? (
             <PublishingWorkspace />
@@ -996,7 +1077,7 @@ function ProviderWorkspace({
   const queryClient = useQueryClient();
   const categoryKey = category.key;
   const presets = PRESET_OPTIONS[categoryKey] || [];
-  const categoryProviders = providers.filter((p) => p.provider_type === categoryKey);
+  const categoryProviders = providers.filter((p) => p.provider_type === categoryKey && p.provider_name !== "astra");
   const configuredProviderCount = summary?.providers.filter(
     (provider) => provider.provider_type === categoryKey && provider.configured,
   ).length ?? 0;
@@ -1737,7 +1818,7 @@ function ProviderWorkspace({
                 <div className="flex items-center justify-between">
                   <label htmlFor={`api-key-${categoryKey}`} className="flex items-center gap-1.5 text-xs font-medium text-foreground">
                     <Key className="h-3 w-3 text-primary" />
-                    <span>API Key</span>
+                    <span>{currentPreset?.apiKeyLabel || "API Key"}</span>
                   </label>
                   <div className="flex items-center gap-2">
                     {isEditingApiKey && hasSavedApiKey && (
@@ -2211,6 +2292,34 @@ function PublishingWorkspace() {
   const [accountChecks, setAccountChecks] = React.useState<
     Record<string, { isValid: boolean; message: string }>
   >({});
+  const [selectedChannelId, setSelectedChannelId] = React.useState<string | null>(null);
+  const [channelClientId, setChannelClientId] = React.useState("");
+  const [channelClientSecret, setChannelClientSecret] = React.useState("");
+  const [channelRedirectUri, setChannelRedirectUri] = React.useState("");
+  const channels = [
+    { id: "douyin", name: "抖音", state: "已接入", description: "扫码绑定创作者账号后可发布与排期。", configurable: false },
+    { id: "bilibili", name: "哔哩哔哩", state: "待配置", description: "填写开放平台应用凭据后，使用官方 OAuth 授权 UP 主。", configurable: true, clientIdLabel: "App Key", secretLabel: "App Secret", redirectPlaceholder: "https://你的域名/api/v1/publishing/bilibili/callback" },
+    { id: "xiaohongshu", name: "小红书", state: "待官方能力", description: "可先保存开放平台应用与自定义回调地址；未获内容发布权限前不可发布。", configurable: true, clientIdLabel: "App Key", secretLabel: "App Secret", redirectPlaceholder: "https://你的域名/api/v1/publishing/xiaohongshu/callback" },
+    { id: "youtube", name: "YouTube", state: "待 OAuth", description: "填写 Google OAuth Client 凭据后连接频道。", configurable: true, clientIdLabel: "OAuth Client ID", secretLabel: "OAuth Client Secret", redirectPlaceholder: "http://localhost:8000/api/v1/publishing/youtube/callback" },
+    { id: "tiktok", name: "TikTok", state: "待 OAuth", description: "注册应用并取得 video.publish 审核后，使用官方 OAuth 授权。", configurable: true, clientIdLabel: "Client Key", secretLabel: "Client Secret", redirectPlaceholder: "https://你的域名/api/v1/publishing/tiktok/callback" },
+  ];
+
+  const { data: publishingProviders = [] } = useQuery({
+    queryKey: ["providers"],
+    queryFn: () => api.listProviders("publishing"),
+  });
+
+  const selectedChannel = channels.find((channel) => channel.id === selectedChannelId) || null;
+
+  const selectChannelForConfig = (channelId: string) => {
+    const channel = channels.find((item) => item.id === channelId);
+    if (!channel?.configurable) return;
+    const saved = publishingProviders.find((provider) => provider.provider_name === channelId);
+    setSelectedChannelId(channelId);
+    setChannelClientId(String(saved?.config?.client_id || ""));
+    setChannelClientSecret("");
+    setChannelRedirectUri(String(saved?.config?.redirect_uri || ""));
+  };
 
   const { data: accounts = [], isLoading: isLoadingAccounts } = useQuery({
     queryKey: ["publishing-accounts"],
@@ -2247,6 +2356,49 @@ function PublishingWorkspace() {
       setQrError(error?.message || "保存账号授权失败。");
       toast(error?.message || "保存账号授权失败。", "error");
     },
+  });
+
+  const saveChannelConfigMutation = useMutation({
+    mutationFn: async () => {
+      if (!selectedChannel?.configurable) throw new Error("该渠道当前不能配置。");
+      if (!channelClientId.trim() || !channelRedirectUri.trim()) {
+        throw new Error("请填写应用 ID 和 OAuth 回调地址。");
+      }
+      try {
+        const redirectUrl = new URL(channelRedirectUri.trim());
+        if (redirectUrl.protocol !== "https:" && redirectUrl.protocol !== "http:") {
+          throw new Error("unsupported protocol");
+        }
+      } catch {
+        throw new Error("OAuth 回调地址必须是完整的 http:// 或 https:// 地址。");
+      }
+      const existing = publishingProviders.find((provider) => provider.provider_name === selectedChannel.id);
+      if (!existing?.has_credentials && !channelClientSecret.trim()) {
+        throw new Error("首次配置必须填写应用 Secret；后续修改时才可以留空以保留原密钥。");
+      }
+      const payload: ProviderCreatePayload = {
+        provider_type: "publishing",
+        provider_name: selectedChannel.id,
+        display_name: `${selectedChannel.name} 官方发布`,
+        enabled: true,
+        is_default: false,
+        config: {
+          client_id: channelClientId.trim(),
+          redirect_uri: channelRedirectUri.trim(),
+        },
+        ...(channelClientSecret.trim() ? { credentials: { client_secret: channelClientSecret.trim() } } : {}),
+      };
+      return existing
+        ? api.updateProvider(existing.id, payload)
+        : api.createProvider(payload);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["providers"] });
+      queryClient.invalidateQueries({ queryKey: ["system-config-summary"] });
+      setChannelClientSecret("");
+      toast(`${selectedChannel?.name || "渠道"}凭据已保存；下一步请完成官方 OAuth 授权。`, "success");
+    },
+    onError: (error: any) => toast(error?.message || "保存渠道凭据失败。", "error"),
   });
 
   const handleStartQR = async () => {
@@ -2335,9 +2487,7 @@ function PublishingWorkspace() {
                   已绑定 {accounts.length} 个
                 </Badge>
               </div>
-              <CardDescription className="text-xs text-muted-foreground">
-                托管各平台创作者中心登录凭据，支持成片定时自动发布与排期调度。
-              </CardDescription>
+              <CardDescription className="text-xs text-muted-foreground">统一管理各平台授权；只有完成官方配置与授权的渠道才能发布。</CardDescription>
             </div>
 
             <Button
@@ -2361,6 +2511,74 @@ function PublishingWorkspace() {
         </CardHeader>
 
         <CardContent className="p-4 sm:p-5 space-y-4 text-xs">
+          <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+            {channels.map((channel) => {
+              const savedProvider = publishingProviders.find((provider) => provider.provider_name === channel.id);
+              const configured = Boolean(
+                channel.configurable &&
+                savedProvider?.has_credentials &&
+                savedProvider.config?.client_id &&
+                savedProvider.config?.redirect_uri,
+              );
+              const displayState = configured ? "凭据已保存" : channel.state;
+              return (
+                <div key={channel.id} className="rounded-lg border border-border/70 p-3">
+                  <div className="flex items-center justify-between gap-2"><span className="font-medium text-foreground">{channel.name}</span><span className={channel.id === "douyin" || configured ? "text-success" : "text-muted-foreground"}>{displayState}</span></div>
+                  <p className="mt-1 leading-5 text-muted-foreground">{channel.description}</p>
+                  {channel.id === "douyin" ? (
+                    <Button size="sm" variant="outline" className="mt-2 w-full" onClick={handleStartQR}>
+                      扫码绑定
+                    </Button>
+                  ) : channel.configurable ? (
+                    <Button size="sm" variant="outline" className="mt-2 w-full" onClick={() => selectChannelForConfig(channel.id)}>
+                      {configured ? "查看或修改配置" : "配置官方凭据"}
+                    </Button>
+                  ) : (
+                    <p className="mt-2 text-muted-foreground">等待平台开放官方发布能力</p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {selectedChannel?.configurable && (
+            <form
+              className="space-y-3 rounded-xl border border-primary/30 bg-primary/5 p-4"
+              onSubmit={(event) => {
+                event.preventDefault();
+                saveChannelConfigMutation.mutate();
+              }}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="font-medium text-foreground">配置 {selectedChannel.name} 官方 OAuth 应用</p>
+                  <p className="mt-1 text-muted-foreground">Client Secret 只在本次填写时提交并加密保存；已保存的密钥不会回显。</p>
+                </div>
+                <Button type="button" variant="ghost" size="sm" onClick={() => setSelectedChannelId(null)}>收起</Button>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="space-y-1">
+                  <span className="font-medium text-foreground">{selectedChannel.clientIdLabel}</span>
+                  <Input value={channelClientId} onChange={(event) => setChannelClientId(event.target.value)} placeholder={`请输入 ${selectedChannel.clientIdLabel}`} />
+                </label>
+                <label className="space-y-1">
+                  <span className="font-medium text-foreground">{selectedChannel.secretLabel}</span>
+                  <Input type="password" value={channelClientSecret} onChange={(event) => setChannelClientSecret(event.target.value)} placeholder="首次配置必填；后续留空则保留已保存密钥" />
+                </label>
+              </div>
+              <label className="block space-y-1">
+                <span className="font-medium text-foreground">OAuth 回调地址</span>
+                <Input value={channelRedirectUri} onChange={(event) => setChannelRedirectUri(event.target.value)} placeholder={selectedChannel.redirectPlaceholder} />
+              </label>
+              <div className="flex items-center justify-between gap-3">
+                <p className="text-muted-foreground">保存凭据不等于已授权频道；授权入口仅会在官方 OAuth 回调实现后开放。</p>
+                <Button type="submit" size="sm" disabled={saveChannelConfigMutation.isPending}>
+                  {saveChannelConfigMutation.isPending && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                  保存渠道凭据
+                </Button>
+              </div>
+            </form>
+          )}
           {/* QR Code Authorization Panel */}
           {showQr && (
             <div className="flex flex-col items-center gap-3 rounded-xl border border-border/70 bg-card/40 backdrop-blur-sm p-4 text-center">

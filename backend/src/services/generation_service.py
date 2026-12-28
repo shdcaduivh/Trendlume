@@ -807,6 +807,10 @@ class GenerationService:
         return None
 
     async def _get_llm_provider(self):
+        if getattr(provider_registry._llm_provider, "name", None) not in (None, "mock"):
+            configured = await self.provider_manager.resolve_config("llm")
+            if configured and configured.provider_name == "astra":
+                return await self.provider_manager.get_llm()
         if provider_registry._llm_provider is not None:
             return provider_registry.llm
         return await self.provider_manager.get_llm()
@@ -2099,7 +2103,7 @@ class GenerationService:
             raise ValidationException("Drama 镜头缺少角色对白，不能回退为单一旁白。")
 
         character_by_id = {str(item.get("id")): item for item in characters}
-        resolved: list[tuple[dict[str, Any], dict[str, Any], str, float, str]] = []
+        resolved: list[tuple[dict[str, Any], dict[str, Any], str, float, str, str, int]] = []
         missing: list[str] = []
         for line in lines:
             character = character_by_id.get(str(line.get("character_id") or ""))
@@ -2114,7 +2118,20 @@ class GenerationService:
             except (TypeError, ValueError):
                 speed = 1.0
             speed = min(2.0, max(0.5, speed))
-            resolved.append((line, character, voice_id, speed, str(profile.get("delivery") or line.get("delivery") or "")))
+            emotion = str(profile.get("emotion") or "").strip()
+            try:
+                emotion_scale = int(profile.get("emotion_scale") or 4)
+            except (TypeError, ValueError):
+                emotion_scale = 4
+            resolved.append((
+                line,
+                character,
+                voice_id,
+                speed,
+                str(profile.get("delivery") or line.get("delivery") or ""),
+                emotion,
+                min(5, max(1, emotion_scale)),
+            ))
         if missing:
             raise ValidationException("以下角色缺少独立音色，不能生成配音：" + "、".join(sorted(set(missing))))
 
@@ -2132,11 +2149,29 @@ class GenerationService:
         try:
             timeline: list[dict[str, Any]] = []
             offset = 0.0
-            for line, character, voice_id, speed, delivery in resolved:
+            provider_name = getattr(tts_provider, "name", "unknown")
+            emotion_supported = provider_name == "volcengine"
+            emotion_warning = (
+                "当前语音 Provider 不支持情感参数；已按角色音色与语速合成，可切换豆包语音后重试。"
+                if any(item[5] for item in resolved) and not emotion_supported
+                else ""
+            )
+            for line, character, voice_id, speed, delivery, emotion, emotion_scale in resolved:
                 if self.execution_context:
                     await self.execution_context.fence(self.session)
                 await self.session.commit()
-                result = await tts_provider.synthesize(str(line["text"]), voice_id=voice_id, speed=speed)
+                if emotion_supported:
+                    result = await tts_provider.synthesize(
+                        str(line["text"]),
+                        voice_id=voice_id,
+                        speed=speed,
+                        emotion=emotion or None,
+                        emotion_scale=emotion_scale,
+                    )
+                else:
+                    result = await tts_provider.synthesize(
+                        str(line["text"]), voice_id=voice_id, speed=speed,
+                    )
                 if not result.audio_bytes:
                     raise ValidationException(f"角色 {character.get('name') or line.get('speaker_name')} 的 TTS 返回空音频。")
                 asset = await self.asset_service.save_asset(
@@ -2156,7 +2191,11 @@ class GenerationService:
                         "voice_id": voice_id,
                         "speed": speed,
                         "delivery": delivery,
-                        "provider": getattr(tts_provider, "name", "unknown"),
+                        "provider": provider_name,
+                        "emotion": emotion or None,
+                        "emotion_scale": emotion_scale if emotion else None,
+                        "emotion_applied": bool(emotion and emotion_supported),
+                        "emotion_warning": emotion_warning or None,
                     },
                 )
                 probe = await media_probe_service.probe(self.storage.get_path(asset.file_path))
@@ -2180,6 +2219,10 @@ class GenerationService:
                     "start": offset,
                     "end": offset + probe.audio_duration,
                     "delivery": delivery,
+                    "emotion": emotion or None,
+                    "emotion_scale": emotion_scale if emotion else None,
+                    "emotion_applied": bool(emotion and emotion_supported),
+                    "emotion_warning": emotion_warning or None,
                 })
                 offset += probe.audio_duration
 
@@ -2214,7 +2257,7 @@ class GenerationService:
                         "kind": "drama_dialogue_mixdown",
                         "scene_id": scene.id,
                         "dialogue_audio_asset_ids": [asset.id for asset in line_assets],
-                        "provider": getattr(tts_provider, "name", "unknown"),
+                        "provider": provider_name,
                         "duration_source": "tts_mix_probe",
                     },
                 )
@@ -2226,8 +2269,9 @@ class GenerationService:
             scene.duration_seconds = duration
             scene.layout_params = {
                 **(scene.layout_params or {}),
-                "tts_provider": getattr(tts_provider, "name", "unknown"),
+                "tts_provider": provider_name,
                 "tts_mode": "per_character_dialogue",
+                "tts_emotion_warning": emotion_warning or None,
                 "dialogue_timeline": timeline,
                 "dialogue_audio_asset_ids": [asset.id for asset in line_assets],
                 "actual_duration_seconds": duration,
@@ -2446,6 +2490,7 @@ class GenerationService:
         prompt_override: str | None = None,
         *,
         continuity_input: dict | None = None,
+        audio_reference_paths: list[str] | None = None,
     ) -> SceneModel:
         """Generate video clip for a scene, save as Asset, and bind to Scene"""
         scene = await self.scene_repo.get_by_id(scene_id)
@@ -2465,6 +2510,15 @@ class GenerationService:
                 await self.execution_context.fence(self.session)
             await self.session.commit()
             raise ValidationException("未配置可用的视频 Provider，无法生成动态分镜画面。")
+
+        audio_reference_paths = [path for path in (audio_reference_paths or []) if path]
+        if audio_reference_paths and not self._provider_accepts(
+            video_provider, "audio_urls", "generate_video", strict=True
+        ):
+            message = "当前视频 Provider 不支持音频驱动视频，无法保证角色口型与台词同步。"
+            await self._set_scene_generation_status(scene, "video", "failed", message)
+            await self.session.commit()
+            raise ValidationException(message)
 
         aspect_ratio = "9:16"
         task = await self.task_repo.get_by_id(scene.task_id)
@@ -2530,6 +2584,18 @@ class GenerationService:
 
         try:
             requested_duration = float(scene.duration_seconds or 4.0)
+            # Dynamic short dramas often contain dialogue that is much longer
+            # than the visual beat.  Generate a short real video clip and let
+            # the renderer loop that moving source beneath the full dialogue;
+            # this avoids paying the video provider for 8-12 seconds per shot.
+            # The cap is opt-in per Task and is frozen into the Job snapshot.
+            configured_cap = self.production_settings.get("video_max_duration_seconds")
+            try:
+                video_duration_cap = float(configured_cap)
+            except (TypeError, ValueError):
+                video_duration_cap = 0.0
+            if video_duration_cap > 0:
+                requested_duration = min(requested_duration, video_duration_cap)
             video_kwargs = {
                 "prompt": prompt,
                 "aspect_ratio": aspect_ratio,
@@ -2549,6 +2615,8 @@ class GenerationService:
                 video_kwargs["image_url"] = last_frame_path
             if reference_image_paths and accepts_video_references:
                 video_kwargs["reference_image_urls"] = reference_image_paths
+            if audio_reference_paths:
+                video_kwargs["audio_urls"] = audio_reference_paths
             if self.execution_context:
                 await self.execution_context.fence(self.session)
             await self.session.commit()
@@ -2581,6 +2649,7 @@ class GenerationService:
                     "continuity_input": continuity_input or {},
                     "declared_duration_seconds": vid_result.duration_seconds,
                     "duration_source": "provider_declared",
+                    "lip_sync_mode": "audio_reference" if audio_reference_paths else "not_requested",
                 },
             )
 
@@ -2617,6 +2686,7 @@ class GenerationService:
                 "video_declared_duration_seconds": vid_result.duration_seconds,
                 "video_actual_duration_seconds": actual_video_duration,
                 "video_duration_source": "ffprobe",
+                "lip_sync_status": "audio_reference_requested" if audio_reference_paths else "not_requested",
             }
             if self.execution_context:
                 await self.execution_context.fence(self.session)

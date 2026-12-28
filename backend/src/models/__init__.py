@@ -23,6 +23,7 @@ from src.models.prompt_observation import PromptCallObservationModel
 from src.models.provider_config import ProviderConfigModel
 from src.models.publishing import CredentialModel, PublishingJobModel, SocialAccountModel
 from src.models.scene import SceneModel
+from src.models.scene_generation import SceneGenerationRecordModel
 from src.models.task import TaskModel
 from src.models.task_detail import (
     CommerceTaskDetailModel,

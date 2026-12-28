@@ -51,7 +51,11 @@ async def test_provider_manager_builds_volcengine_media_providers(test_session):
         provider_type="video",
         provider_name="volcengine",
         provider_id="volc-video",
-        config={"base_url": "https://ark.example/api/v3", "model": "seedance-test"},
+        config={
+            "base_url": "https://ark.example/api/v3",
+            "model": "seedance-test",
+            "use_env_proxy": True,
+        },
         credentials={"api_key": "video-key"},
     )
     tts = await _add_provider(
@@ -79,6 +83,7 @@ async def test_provider_manager_builds_volcengine_media_providers(test_session):
     assert isinstance(video_provider, VolcengineVideoProvider)
     assert video_provider.api_key == "video-key"
     assert video_provider.model == "seedance-test"
+    assert video_provider.use_env_proxy is True
     assert isinstance(tts_provider, VolcengineTTSProvider)
     assert tts_provider.api_key == "tts-key-old"
     assert tts_provider.default_voice == "voice-test"

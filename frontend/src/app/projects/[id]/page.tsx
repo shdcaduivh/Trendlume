@@ -64,6 +64,7 @@ import {
 } from "@/lib/ui-constants";
 import {
   Product,
+  ProductImageGenerateResult,
   ProjectTemplateUpdate,
   TemplateCatalogItem,
 } from "@/lib/types";
@@ -103,6 +104,7 @@ export default function ProjectDetailPage() {
     currency: "CNY",
   });
   const [productAssetId, setProductAssetId] = React.useState("");
+  const [detailImageCount, setDetailImageCount] = React.useState("3");
   const { toast } = useToast();
   // Queries
   const {
@@ -308,6 +310,25 @@ export default function ProjectDetailPage() {
       toast("商品素材已绑定。", "success");
     },
     onError: (error: Error) => toast(`绑定素材失败：${error.message}`, "error"),
+  });
+  const generateProductImagesMutation = useMutation({
+    mutationFn: (kind: "main" | "detail") =>
+      api.generateProjectProductImages(projectId, {
+        kind,
+        count: kind === "main" ? 1 : Number(detailImageCount),
+      }),
+    onSuccess: (results: ProductImageGenerateResult[]) => {
+      const generated = results.filter((item) => item.status === "generated").length;
+      const failed = results.filter((item) => item.status === "failed");
+      queryClient.invalidateQueries({ queryKey: ["project-product", projectId] });
+      queryClient.invalidateQueries({ queryKey: ["project-assets", projectId] });
+      if (failed.length) {
+        toast(`已生成 ${generated} 张；${failed.length} 张失败：${failed[0].error || "请检查图片 Provider"}`, "error");
+      } else {
+        toast(`已生成 ${generated} 张商品图片，请人工确认与实物是否一致。`, "success");
+      }
+    },
+    onError: (error: Error) => toast(`商品图片生成失败：${error.message}`, "error"),
   });
   const templatePreviewMutation = useMutation({
     mutationFn: (templateId: string) =>
@@ -1211,6 +1232,44 @@ export default function ProjectDetailPage() {
             </Card>
             <Card>
               <CardHeader>
+                <CardTitle className="text-base">AI 商品图片</CardTitle>
+                <CardDescription>
+                  仅在点击按钮后调用图片模型。生成图会自动绑定为商品素材；请人工确认它与实物的包装、颜色和规格一致后再用于视频或发布。
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="flex flex-wrap items-end gap-3">
+                <Button
+                  variant="outline"
+                  disabled={!product?.id || generateProductImagesMutation.isPending}
+                  onClick={() => generateProductImagesMutation.mutate("main")}
+                >
+                  <ImageIcon className="mr-2 h-4 w-4" />
+                  生成商品主图（1 张）
+                </Button>
+                <label className="space-y-1 text-sm font-medium">
+                  详情图数量
+                  <Select
+                    value={detailImageCount}
+                    onChange={(event) => setDetailImageCount(event.target.value)}
+                    disabled={generateProductImagesMutation.isPending}
+                  >
+                    {[1, 2, 3, 4].map((count) => (
+                      <option key={count} value={String(count)}>{count} 张</option>
+                    ))}
+                  </Select>
+                </label>
+                <Button
+                  variant="outline"
+                  disabled={!product?.id || generateProductImagesMutation.isPending}
+                  onClick={() => generateProductImagesMutation.mutate("detail")}
+                >
+                  <ImageIcon className="mr-2 h-4 w-4" />
+                  生成详情图
+                </Button>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader>
                 <CardTitle className="text-base">商品素材</CardTitle>
                 <CardDescription>
                   只能绑定已经属于当前 Project 的图片或视频。
@@ -1251,13 +1310,24 @@ export default function ProjectDetailPage() {
                       key={item.id}
                       className="rounded-lg border p-3 text-sm"
                     >
+                      {item.asset?.asset_type === "image" && (
+                        <img
+                          className="mb-2 aspect-square w-full rounded-md object-cover"
+                          src={assetFileUrl(item.asset.file_path)}
+                          alt={item.alt_text || item.asset.file_name}
+                        />
+                      )}
                       <p className="font-medium">
                         {item.asset?.file_name ||
                           item.alt_text ||
                           item.asset_type}
                       </p>
                       <p className="text-xs text-muted-foreground">
-                        {item.role} · {item.asset_type}
+                        {item.role === "main_image"
+                          ? "AI 主图"
+                          : item.role === "detail_image"
+                            ? "AI 详情图"
+                            : item.role} · {item.asset_type}
                       </p>
                     </div>
                   ))}

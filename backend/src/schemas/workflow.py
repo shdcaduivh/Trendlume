@@ -45,6 +45,19 @@ class TaskResumeRequest(BaseModel):
     job_id: str | None = None
 
 
+class WorkflowJobCreateRequest(BaseModel):
+    """Optional scope for a new production run.
+
+    ``scene_ids`` is deliberately an allow-list: omitting it preserves the
+    existing full-task production behaviour, while providing it creates one
+    coherent video from just those selected scenes.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    scene_ids: list[str] = Field(default_factory=list, max_length=200)
+
+
 class WorkflowArtifactResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: str

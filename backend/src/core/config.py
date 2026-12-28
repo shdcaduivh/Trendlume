@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     )
     database_url: str = ""
 
+    astra_https_proxy: str | None = None
+    astra_codex_bin: str = "codex"
+
     # Task Manager
     max_concurrent_workers: int = Field(
         default=2,
@@ -128,6 +131,8 @@ class Settings(BaseSettings):
     active_llm_provider: str | None = None
     openai_api_key: str | None = None
     deepseek_api_key: str | None = None
+    minimax_api_key: str | None = None
+    zhipu_api_key: str | None = None
     claude_api_key: str | None = None
     cloudflare_api_key: str | None = None
     custom_api_key: str | None = None

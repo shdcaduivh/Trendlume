@@ -4,6 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.core.security import secret_cipher
 from src.providers.image.comfyui_image import ComfyUIImageProvider
 from src.providers.llm.anthropic import AnthropicLLMProvider
+from src.providers.llm.defaults import default_llm_model
 from src.providers.tts.edge_tts import EdgeTTSProvider
 from src.schemas.provider import ProviderConfigCreate, ProviderConfigUpdate
 from src.services.provider_bootstrap import bootstrap_default_providers
@@ -35,6 +36,25 @@ async def test_provider_bootstrap_and_manager(test_session: AsyncSession):
 
     comfy_img = await manager.get_image()
     assert isinstance(comfy_img, ComfyUIImageProvider)
+
+
+@pytest.mark.asyncio
+async def test_builtin_minimax_and_zhipu_llm_presets(test_session: AsyncSession):
+    """Fresh installations expose documented OpenAI-compatible LLM presets."""
+    manager = ProviderManager(test_session)
+
+    minimax = await manager.repo.get_by_name("llm", "minimax")
+    zhipu = await manager.repo.get_by_name("llm", "zhipu")
+
+    assert minimax is not None
+    assert minimax.config["base_url"] == "https://api.minimax.io/v1"
+    assert minimax.config["model"] == default_llm_model("minimax")
+    assert minimax.config["model"] == "MiniMax-M3"
+
+    assert zhipu is not None
+    assert zhipu.config["base_url"] == "https://open.bigmodel.cn/api/paas/v4"
+    assert zhipu.config["model"] == default_llm_model("zhipu")
+    assert zhipu.config["model"] == "glm-5.3-flash"
 
 
 @pytest.mark.asyncio

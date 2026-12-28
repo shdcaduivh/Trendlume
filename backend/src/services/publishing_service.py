@@ -45,6 +45,11 @@ from src.tasks.broadcaster import event_broadcaster
 class PublishingService:
     """Application service for Douyin video publishing, social accounts, QR login, and scheduling."""
 
+    # Platform-specific adapters are deliberately registered explicitly.  The
+    # generic account/job schema supports future platforms, but an account must
+    # never make an unimplemented platform appear publishable.
+    SUPPORTED_PUBLISHING_PLATFORMS = {PlatformType.DOUYIN.value}
+
     def __init__(
         self,
         session: AsyncSession,
@@ -484,6 +489,12 @@ class PublishingService:
         if task is None or task.project_id != data.project_id:
             raise ValidationException("WorkflowJob 不属于当前项目。")
         account = await self.get_account(data.account_id)
+        if account.platform != data.platform.value:
+            raise ValidationException("发布账号的平台与目标平台不一致。")
+        if data.platform.value not in self.SUPPORTED_PUBLISHING_PLATFORMS:
+            raise ValidationException(
+                f"平台 {data.platform.value} 尚未接入可验证的发布能力，不能创建外部发布任务。"
+            )
         if account.status != "active":
             raise ValidationException("发布账号当前不可用。")
         await self._validate_publish_asset(
@@ -555,6 +566,10 @@ class PublishingService:
     async def execute_publish_job(self, publishing_job_id: str) -> PublishingJobModel:
         """Execute publishing job via Douyin provider and update status"""
         job = await self.get_job(publishing_job_id)
+        if job.platform not in self.SUPPORTED_PUBLISHING_PLATFORMS:
+            raise ValidationException(
+                f"平台 {job.platform} 尚未接入可验证的发布能力，不能执行发布。"
+            )
         account = await self.get_account(job.account_id)
         video_asset = await self.asset_repo.get_by_id(job.video_asset_id)
 

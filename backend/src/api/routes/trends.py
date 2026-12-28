@@ -20,12 +20,14 @@ from src.schemas.trend import (
     TrendRefreshRequest,
     TrendRunResponse,
     TrendSourceCatalogResponse,
+    TrendSourceDirectoryUpdate,
     TrendSubscriptionCreate,
     TrendSubscriptionResponse,
     TrendSubscriptionUpdate,
 )
 from src.services.trend_scheduler import TrendScheduler, trend_scheduler
 from src.services.trend_service import TrendService
+from src.services.trend_source_directory import TrendSourceDirectoryService
 
 router = APIRouter(prefix="/trends", tags=["Trends"])
 
@@ -70,27 +72,26 @@ async def list_trends(
     "/sources",
     response_model=APIResponse[list[TrendSourceCatalogResponse]],
 )
-async def list_trend_sources():
+async def list_trend_sources(db: AsyncSession = Depends(get_db)):
     """Describe registered source configuration; latest health comes from TrendRun."""
-
-    adapters = trend_scheduler.registry.resolve([], [])
     return APIResponse(
-        data=[
-            TrendSourceCatalogResponse(
-                source_key=str(getattr(adapter, "source_key", "unknown")),
-                adapter_name=str(getattr(adapter, "adapter_name", adapter.__class__.__name__)),
-                platform=str(getattr(adapter, "platform", "unknown")),
-                platform_label=str(
-                    getattr(adapter, "label", getattr(adapter, "platform", "unknown"))
-                ),
-                # These flags describe configured endpoints only. They are not
-                # a health check; the latest TrendRun source status is the
-                # authoritative result of the most recent request.
-                primary_available=bool(getattr(adapter, "primary_url", None)),
-                fallback_available=bool(getattr(adapter, "fallback_available", False)),
-            )
-            for adapter in adapters
-        ]
+        data=await TrendSourceDirectoryService(db, trend_scheduler.registry).list_catalog()
+    )
+
+
+@router.put(
+    "/sources",
+    response_model=APIResponse[list[TrendSourceCatalogResponse]],
+)
+async def update_trend_sources(
+    payload: TrendSourceDirectoryUpdate, db: AsyncSession = Depends(get_db)
+):
+    """Update only registered source keys; arbitrary URLs are never accepted."""
+
+    return APIResponse(
+        data=await TrendSourceDirectoryService(db, trend_scheduler.registry).update_catalog(
+            payload
+        )
     )
 
 
@@ -101,22 +102,15 @@ async def list_trend_sources():
 async def refresh_trends(
     payload: TrendRefreshRequest | None = None,
     service: TrendService = Depends(get_trend_service),
+    db: AsyncSession = Depends(get_db),
 ):
     """Fetch the configured public sources and persist one real TrendRun."""
 
     request = payload or TrendRefreshRequest()
     registry = trend_scheduler.registry
-    registered_keys = {key.casefold() for key in registry.registered_keys()}
-    requested_keys = {
-        str(key).strip().casefold()
-        for key in request.source_keys
-        if str(key).strip() and str(key).strip().casefold() != "all"
-    }
-    unknown_keys = sorted(requested_keys - registered_keys)
-    if unknown_keys:
-        raise ValidationException(f"不支持的趋势来源：{', '.join(unknown_keys)}。")
-
-    adapters = registry.resolve(request.source_keys, request.platforms)
+    adapters = await TrendSourceDirectoryService(db, registry).resolve_adapters(
+        request.source_keys, request.platforms
+    )
     requested_platforms = {
         str(platform).strip().casefold()
         for platform in request.platforms
